@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FactoryXChange 2.0 — Service Map</title>
-<script src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+<script src="chat.js"></script>
 <style>
   :root {
     --ink: #1f2933; --muted: #6b7885; --line: #e2e7ec;
@@ -18,21 +18,42 @@
   header h1 { font-size: 18px; margin: 0; font-weight: 700; }
   header .sub { font-size: 12.5px; color: #a9c4cc; }
   header .tools { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .map-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title actions" "view filters"; gap: 9px 16px; padding: 10px 18px; }
+  .map-title { grid-area: title; }
+  .map-actions { grid-area: actions; justify-content: flex-end; }
+  .view-controls, .map-filters { display: flex; align-items: center; flex-wrap: wrap; }
+  .view-controls { grid-area: view; gap: 5px; }
+  .map-filters { grid-area: filters; justify-content: flex-end; gap: 8px 14px; }
+  .view-controls > *, .map-filters label { white-space: nowrap; }
+  .view-controls .tool, .view-controls .pin { padding: 5px 9px; min-height: 29px; }
+  .view-controls .tool:disabled { background: transparent; border-color: #426069; color: #a8bbc1; cursor: default; }
+  .view-controls .pin { border: 1px solid transparent; border-radius: 7px; }
+  .view-controls .pin:has(:checked) { background: #244f59; border-color: #6795a0; color: white; }
+  .zoom-control { display: inline-flex; align-items: center; gap: 6px; padding-left: 9px; border-left: 1px solid #40616a; color: #d7e7eb; }
+  #mapZoom { width: 80px; height: 24px; margin: 0; appearance: none; background: transparent; cursor: pointer; }
+  #mapZoom::-webkit-slider-runnable-track { height: 4px; border-radius: 8px; background: #668b94; }
+  #mapZoom::-webkit-slider-thumb { appearance: none; width: 13px; height: 13px; margin-top: -4.5px; border-radius: 50%; background: #e8f9fb; border: 3px solid #58b4c4; }
+  #mapZoom::-moz-range-track { height: 4px; border-radius: 8px; background: #668b94; }
+  #mapZoom::-moz-range-thumb { box-sizing: border-box; width: 13px; height: 13px; border-radius: 50%; background: #e8f9fb; border: 3px solid #58b4c4; }
+  #zoomValue { min-width: 3.5ch; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .map-header :focus-visible { outline: 2px solid #99e4ef; outline-offset: 2px; }
   #search { padding: 7px 12px; border-radius: 7px; border: 1px solid #2c4f57; background: #0e2a31; color: #fff; width: 260px; font-size: 13px; }
   #search::placeholder { color: #7fa0a9; }
   button.tool { background: #1d4650; color: #d7e7eb; border: 1px solid #2c4f57; padding: 7px 12px; border-radius: 7px; font-size: 12.5px; cursor: pointer; }
   button.tool:hover { background: #276069; }
   button#askAi { background: #f4f8fa; color: #12333b; border-color: #dbe6ea; font-weight: 600; }
   button#askAi:hover { background: #e9f0f3; }
+  button#askAi[aria-expanded="true"] { background: #cce7eb; border-color: #a0cbd2; }
   label.toggle { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #cfe1e6; cursor: pointer; user-select: none; }
   label.toggle input { accent-color: #58b4c4; cursor: pointer; }
+  #pinStatus { max-width: 16ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: #bad9e0; }
 
   #main { position: relative; overflow: hidden; }
   #graph { position: absolute; inset: 0; background: var(--bg); }
 
   /* pillar filter chips */
   #pillars { position: absolute; top: 12px; left: 12px; display: flex; flex-direction: column; gap: 6px; background: rgba(255,255,255,.92); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: 0 2px 10px rgba(0,0,0,.06); z-index: 5; }
-  #pillars .lg-title { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 2px; }
+  #pillars .lg-title { font-size: 11px; text-transform: none; letter-spacing: .04em; color: var(--muted); margin-bottom: 2px; }
   .chip { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; padding: 2px 4px; border-radius: 6px; user-select: none; }
   .chip:hover { background: #eef2f5; }
   .chip.off { opacity: .35; }
@@ -50,16 +71,32 @@
   .line-dash { width: 22px; height: 0; border-top: 2px dashed #9fb0ba; }
   .line-light { width: 22px; height: 0; border-top: 2px solid #cfd8de; }
 
-  /* detail panel */
-  #panel { position: absolute; top: 0; right: 0; width: 340px; height: 100%; background: #fff; border-left: 1px solid var(--line); transform: translateX(100%); transition: transform .22s ease; overflow-y: auto; z-index: 6; box-shadow: -4px 0 18px rgba(0,0,0,.07); }
-  #panel.open { transform: translateX(0); }
+  /* Shared panel for the inspected entity and the Finder. */
+  #main { --panel-w: clamp(340px, 32vw, 432px); --rail-w: 22px; }
+  #panel { position: absolute; top: 0; right: 0; width: var(--panel-w); height: 100%; display: flex; flex-direction: column; background: #fff; border-left: 1px solid var(--line); transform: translateX(100%); visibility: hidden; transition: transform .22s ease, visibility 0s .22s; overflow: hidden; z-index: 7; box-shadow: -4px 0 18px rgba(0,0,0,.07); }
+  #panel.open { transform: translateX(0); visibility: visible; transition-delay: 0s; }
+  #panelRail { position: absolute; top: 0; right: 0; width: var(--rail-w); height: 100%; z-index: 8; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 0; border: 0; border-left: 1px solid var(--line); background: rgba(247, 249, 251, .95); color: #5b6d78; cursor: pointer; transform: translateX(0); transition: transform .22s ease, background-color .15s ease, color .15s ease; box-shadow: -2px 0 8px rgba(0,0,0,.05); }
+  #panelRail[aria-expanded="true"] { transform: translateX(calc(-1 * var(--panel-w))); background: #f4f7f9; }
+  #panelRail:hover { background: #e6f0f3; color: var(--hub); border-left-color: #b7ccd2; }
+  #panelRail:focus-visible { outline: 2px solid var(--hub); outline-offset: -2px; }
+  #panelRail .rail-arrow { width: 10px; height: 16px; display: block; transition: transform .2s ease; }
+  #panelRail[aria-expanded="false"] .rail-arrow { transform: rotate(180deg); }
+  .panel-bar { flex: none; display: flex; justify-content: space-between; align-items: center; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line); }
+  #panelTabs { display: flex; gap: 4px; }
+  #panelTabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 12px; font: inherit; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer; }
+  #panelTabs button[aria-selected="true"] { border-bottom-color: var(--hub); color: var(--hub); }
+  #panelTabs button:enabled:hover { background: #f2f5f7; color: var(--ink); }
+  #panelServicePicker { width: 100%; margin-top: 8px; padding: 8px; border: 1px solid #c7d1d7; border-radius: 6px; background: #fff; color: var(--ink); font: inherit; font-size: 14px; }
+  .panel-bar button:focus-visible { outline: 2px solid var(--hub); outline-offset: -3px; }
+  #serviceDetails { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   #panel .pad { padding: 18px 20px 40px; }
-  #panel .close { position: absolute; top: 10px; right: 12px; border: none; background: none; font-size: 22px; color: var(--muted); cursor: pointer; line-height: 1; }
-  #panel h2 { font-size: 17px; margin: 4px 40px 6px 0; }
-  #panel .kind { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  #panel .close { flex: none; width: 36px; height: 36px; padding: 0; border: none; border-radius: 7px; background: none; font-size: 22px; color: var(--muted); cursor: pointer; line-height: 1; }
+  #panel .close:hover { background: #f2f5f7; color: var(--ink); }
+  #panel h2 { font-size: 17px; margin: 4px 0 6px; }
+  #panel .kind { font-size: 11px; text-transform: none; letter-spacing: .05em; color: var(--muted); }
   #panel .pillar-tag { display: inline-block; color: #fff; font-size: 11.5px; padding: 3px 9px; border-radius: 20px; margin: 8px 0; }
   #panel dl { margin: 12px 0 0; }
-  #panel dt { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-top: 12px; }
+  #panel dt { font-size: 11px; text-transform: none; letter-spacing: .04em; color: var(--muted); margin-top: 12px; }
   #panel dd { margin: 3px 0 0; font-size: 13.5px; line-height: 1.45; }
   #panel .desc { margin-top: 14px; font-size: 13.5px; line-height: 1.5; color: #33414c; }
   #panel a.node-link { display: block; padding: 6px 10px; margin: 4px 0; background: #f2f5f7; border-radius: 7px; font-size: 13px; color: var(--ink); text-decoration: none; cursor: pointer; border: 1px solid #e7ecef; }
@@ -71,16 +108,16 @@
   #panel dd a.in-link { color:var(--hub); text-decoration:none; border-bottom:1px solid #b9d3d8; }
   #panel dd a.in-link:hover { border-bottom-color:var(--hub); }
   #panel .svc-details { margin-top:14px; border-top:1px solid var(--line); padding-top:10px; }
-  #panel .svc-details summary { cursor:pointer; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); user-select:none; }
+  #panel .svc-details summary { cursor:pointer; font-size:12px; text-transform:none; letter-spacing:.04em; color:var(--muted); user-select:none; }
   #panel .svc-details .full-desc { font-size:13px; line-height:1.5; color:#33414c; margin-top:10px; }
+  #panel .service-group { font-size: 13px; margin: 18px 0 7px; }
+  #panel .panel-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  #panel .panel-actions button { font: inherit; font-size: 12px; color: var(--hub); background: #f2f5f7; border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; cursor: pointer; }
+  #panel .panel-actions button:hover { background: #e7eef1; }
 
   /* AI chat */
-  #chat { position:absolute; right:16px; bottom:16px; width:370px; max-width:calc(100% - 32px); height:490px; max-height:calc(100% - 32px); background:#fff; border:1px solid var(--line); border-radius:14px; box-shadow:0 12px 38px rgba(0,0,0,.20); display:none; flex-direction:column; overflow:hidden; z-index:8; }
-  #chat.open { display:flex; }
-  #chat > header { background:#12333b; color:#fff; padding:11px 14px; display:flex; align-items:center; gap:8px; }
-  #chat h3 { font-size:14px; margin:0; font-weight:700; }
-  #chat .sub2 { font-size:11px; color:#a9c4cc; }
-  #chat .cclose { margin-left:auto; background:none; border:none; color:#cfe1e6; font-size:22px; cursor:pointer; line-height:1; }
+  #chat { display:none; flex:1; min-height:0; flex-direction:column; overflow:hidden; }
+  #panel[data-view="finder"] #chat { display:flex; }
   #chatMsgs { flex:1; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:10px; background:#f7f9fb; }
   .msg { max-width:90%; padding:9px 12px; border-radius:12px; font-size:13px; line-height:1.5; word-wrap:break-word; }
   .msg.user { align-self:flex-end; background:var(--hub); color:#fff; border-bottom-right-radius:4px; }
@@ -92,84 +129,203 @@
   #chatSend:hover { background:#0e5561; }
   #toast { position:absolute; bottom:22px; left:50%; transform:translateX(-50%); background:#12333b; color:#fff; padding:9px 16px; border-radius:20px; font-size:12.5px; opacity:0; transition:opacity .25s; z-index:9; pointer-events:none; }
   #toast.show { opacity:1; }
+  @media (max-width: 900px) {
+    .map-header { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "actions" "view" "filters"; gap: 7px; }
+    .map-header .tools, .map-filters { margin: 0; justify-content: flex-start; }
+  }
+  @media (max-width: 600px) {
+    .map-header { padding: 8px 10px; }
+    .map-header h1 { font-size: 16px; }
+    .map-header .sub { font-size: 11px; }
+    .map-header .tools { gap: 5px; }
+    .map-actions #search { flex: 1; min-width: 90px; width: auto; }
+    .map-header .tool { padding: 5px 7px; }
+    .view-controls { gap: 4px; }
+    .view-controls .pin { padding: 3px; }
+    .map-header input[type="checkbox"] { margin: 0 2px; }
+    .zoom-control { padding-left: 5px; gap: 3px; }
+    #mapZoom { width: clamp(40px, 11vw, 54px); }
+    .map-filters { gap: 4px 8px; }
+    .map-filters label.toggle { font-size: 12px; gap: 3px; }
+    #panel { top: auto; bottom: 0; width: 100%; height: calc(100% - clamp(72px, 28%, 190px)); border: 0; border-top: 1px solid var(--line); transform: translateY(105%); }
+    #panel.open { transform: translateY(0); }
+    #panelRail { display: none; }
+    #key { bottom: 49px; right: 10px; gap: 4px 10px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #panel, #panelRail, #panelRail .rail-arrow { transition: none; }
+  }
 </style>
+<link rel="stylesheet" href="chat.css">
 </head>
 <body>
 <div id="app">
-  <header>
-    <div>
+  <header class="map-header">
+    <div class="map-title">
       <h1>FactoryXChange 2.0 — Service Map</h1>
       <div class="sub" id="subtitle"></div>
     </div>
-    <button class="tool" id="reset">Reset view</button>
-    <div class="tools">
-      <input id="search" type="text" placeholder="Search a need, service, or partner…">
-      <label class="toggle"><input type="checkbox" id="toggleSecondary" checked> Secondary categories</label>
-      <button class="tool" id="askAi">Ask AI</button>
-      <button class="tool" id="copyCtx">Copy Pathway Info</button>
+    <div class="tools map-actions">
+      <input id="search" type="text" aria-label="Search the map" placeholder="Search a need, service, or partner…">
+      <button class="tool" id="askAi" aria-controls="chat" aria-expanded="false">Ask AI</button>
+      <button class="tool" id="copyCtx" disabled>Copy Pathway Info</button>
+    </div>
+    <div class="view-controls" role="group" aria-label="View controls">
+      <button type="button" class="tool" id="reset">Reset View</button>
+      <button type="button" class="tool" id="zoomSelection" disabled>Zoom to Selection</button>
+      <label class="toggle pin" title="Keep this view while inspecting nodes"><input type="checkbox" id="togglePin"> Pin View</label>
+      <label class="zoom-control"><input type="range" id="mapZoom" aria-label="Map zoom" min="5" max="250" step="1" value="100" disabled><span id="zoomValue" aria-hidden="true">100%</span></label>
+      <span id="pinStatus" role="status" hidden></span>
+    </div>
+    <div class="map-filters" role="group" aria-label="Map filters">
+      <label class="toggle"><input type="checkbox" id="toggleSecondary" checked> Secondary Categories</label>
+      <label class="toggle" title="Show the providers of services in this view"><input type="checkbox" id="toggleDelivery" checked> Delivery Partners</label>
+      <label class="toggle"><input type="checkbox" id="hideOutOfStock"> Hide Out of Stock</label>
     </div>
   </header>
   <div id="main">
-    <div id="graph"></div>
-    <div id="pillars"><div class="lg-title">Pillar (service colour) — untick to hide</div></div>
+    <div id="graph" tabindex="-1"></div>
+    <div id="pillars"><div class="lg-title">Pillars — Untick to Hide</div></div>
     <div id="key">
-      <div class="k"><span class="swatch-hub"></span> Category hub</div>
+      <div class="k"><span class="swatch-hub"></span> Category Hub</div>
       <div class="k"><span class="swatch-partner"></span> Partner</div>
+      <div class="k"><span class="stock-key"></span> Out of stock</div>
       <div class="k"><span class="line-solid"></span> in category</div>
       <div class="k"><span class="line-dash"></span> soft category</div>
       <div class="k"><span class="line-light"></span> delivered by</div>
     </div>
-    <div id="panel"><button class="close" id="panelClose">×</button><div class="pad" id="panelBody"></div></div>
-    <div id="chat">
-      <header><div><h3>FXC Service Finder</h3><div class="sub2">Click a Service, Category or FXC Partner to Discuss.</div></div><button class="cclose" id="chatClose">×</button></header>
-      <div id="chatMsgs"></div>
-      <form id="chatForm"><textarea id="chatInput" rows="1" placeholder="What does your client need?"></textarea><button id="chatSend" type="submit">Send</button></form>
-    </div>
+    <button type="button" id="panelRail" aria-controls="panel" aria-expanded="false" aria-label="Open side panel" title="Open panel">
+      <svg class="rail-arrow" viewBox="0 0 10 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5 L7.5 8 L2.5 13.5"/></svg>
+      <svg class="rail-arrow" viewBox="0 0 10 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5 L7.5 8 L2.5 13.5"/></svg>
+      <svg class="rail-arrow" viewBox="0 0 10 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5 L7.5 8 L2.5 13.5"/></svg>
+    </button>
+    <aside id="panel" aria-label="Service map panel" inert>
+      <div class="panel-bar">
+        <div id="panelTabs" role="tablist" aria-label="Map panel views">
+          <button type="button" id="finderTab" role="tab" aria-controls="chat" aria-selected="true">Ask AI</button>
+          <button type="button" id="detailsTab" role="tab" aria-controls="serviceDetails" aria-selected="false" tabindex="-1">Details</button>
+        </div>
+        <button type="button" class="close" id="panelClose" aria-label="Close panel">&#215;</button>
+      </div>
+      <section id="serviceDetails" role="tabpanel" aria-labelledby="detailsTab" tabindex="0" hidden>
+        <div class="pad" id="panelBody"></div>
+      </section>
+      <section id="chat" role="tabpanel" aria-labelledby="finderTab">
+        <div id="chatControls">
+          <div id="chatProvider">FXC Service Finder</div>
+          <div id="chatActions"><button type="button" id="chatNew">New Conversation</button></div>
+          <p id="chatContext" aria-live="polite" aria-atomic="true"></p><p id="chatStatus" role="status"></p>
+        </div>
+        <div id="chatMsgs" role="log" aria-label="Conversation"></div>
+        <div id="chatActivity" hidden><span class="activity-indicator" aria-hidden="true"><span></span><span></span><span></span></span><span id="chatActivityText" role="status"></span><span id="chatElapsed" role="timer" aria-live="off"></span></div>
+        <form id="chatForm"><textarea id="chatInput" aria-label="Message the Service Finder" rows="1" placeholder="What does your client need?"></textarea><button id="chatSend" type="submit">Send</button></form>
+      </section>
+    </aside>
     <div id="toast"></div>
     <a id="ghBtn" href="https://github.com/earlyprototype" target="_blank" rel="noopener" title="Built by earlyprototype — view on GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 012-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a>
   </div>
 </div>
 
 <script>
-const CHAT_WORKER_URL = "https://fxc-service-chat.earlyprototype.workers.dev";  // set to your deployed Cloudflare Worker URL; empty = use local /api/chat
-let chatHistory = [];        // multi-turn transcript sent to the chat endpoint (seed greeting is UI-only, not in here)
+let catalogueRevision = null;
+let catalogueUnavailable = false;
+let selectedId = null;
+let focusAnchorId = null;
+let panelView = null;
+let lastPanelView = "finder";
+const panelTabs = {finder: document.getElementById("finderTab"), details: document.getElementById("detailsTab")};
+let finder;
+let viewPinned = false;
 const HUB = "#16697a", PARTNER = "#4a5a6a";
-const PIN_PARTNER = "par-cspark";  // Creative Spark floats to the top of category service lists
+const CREATIVE_SPARK = "par-cspark";
 const FADE_NODE = "#e6ebee", FADE_FONT = "#c2cbd1";
 let data, network, nodes, edges;
-let byId = {};              // id -> raw record {kind,...}
-let baseNode = {};          // id -> {color, font} for restore
-let showSecondary = true;   // dashed second-category edges on by default
-let curEdgeSet = null;      // null = all edges eligible; else the current focused/filtered set
-let curNodeSet = null;      // null = no focus/search; else the set of in-view node ids (drives Copy view)
-let pillarOn = {};          // pillarId -> bool (legend checkboxes; unticked = hidden)
-let svcPillar = {};         // serviceId -> pillarId (for pillar-driven hide)
+let byId = {};
+let baseNode = {};
+let showSecondary = true;
+let showDeliveryPartners = true;
+let providersInView = new Set();
+let hideOutOfStock = false;
+let curNodeSet = null;
+let focusRoots = null;
+let pillarOn = {};
 
 init();
 
+function loadGraphLibrary() {
+  return new Promise(resolve => {
+    const loadScript = (src, onFail) => {
+      const script = document.createElement("script");
+      script.onload = () => resolve(window.vis || null);
+      script.onerror = onFail;
+      script.src = src;
+      document.head.appendChild(script);
+    };
+    loadScript("vendor/vis-network.min.js", () => {
+      loadScript("https://unpkg.com/vis-network/standalone/umd/vis-network.min.js", () => resolve(null));
+    });
+  });
+}
+
 async function init() {
-  data = await (await fetch("_data/entities.json")).json();
-  document.getElementById("subtitle").textContent = data.meta.subtitle || "";
+  finder = FXCChat.mountChat(mapChatContext);
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !panelView) return;
+    event.preventDefault();
+    dismissPanel();
+  });
+  const graphLibrary = loadGraphLibrary();
+  const subtitle = document.getElementById("subtitle");
+  let rawCatalogue, catalogue;
+  try {
+    const response = await fetch("_data/entities.json", { cache: "no-store" });
+    if (!response.ok) throw new Error("Catalogue request failed");
+    rawCatalogue = await response.text();
+    catalogue = JSON.parse(rawCatalogue);
+    if (!catalogue?.meta || !["services", "pillars", "categories", "partners", "roles"].every(key => Array.isArray(catalogue[key]))) {
+      throw new Error("Invalid service catalogue");
+    }
+  } catch {
+    catalogueUnavailable = true;
+    subtitle.textContent = "The service catalogue could not be loaded. Reload the map to try again.";
+    announceView();
+    return;
+  }
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawCatalogue));
+    catalogueRevision = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  } catch (_) {}
+  data = catalogue;
+  subtitle.textContent = data.meta.subtitle || "";
   buildPillarLegend();
   const built = buildGraph();
-  nodes = new vis.DataSet(built.nodes);
-  edges = new vis.DataSet(built.edges);
-  network = new vis.Network(document.getElementById("graph"), {nodes, edges}, {
+  document.getElementById("copyCtx").disabled = false;
+  if (document.getElementById("search").value.trim()) applySearch();
+  else refreshFocus();
+  const graph = await graphLibrary;
+  if (!graph) {
+    subtitle.textContent = "The graph could not be loaded. You can explore the catalogue with Ask AI.";
+    return;
+  }
+  nodes = new graph.DataSet(built.nodes);
+  edges = new graph.DataSet(built.edges);
+  network = new graph.Network(document.getElementById("graph"), {nodes, edges}, {
     physics: { enabled: true, barnesHut: { gravitationalConstant: -20000, centralGravity: 0.30, springLength: 120, springConstant: 0.045, damping: 0.22, avoidOverlap: 0.35 }, stabilization: { iterations: 240 } },
     layout: { randomSeed: 7, improvedLayout: true },
     interaction: { hover: true, tooltipDelay: 120, navigationButtons: false, keyboard: false },
     nodes: { borderWidth: 2, shadow: { enabled: true, size: 5, x: 0, y: 1, color: "rgba(0,0,0,.12)" } },
     edges: { smooth: { type: "continuous" }, font: { size: 9, color: "#8a97a0", strokeWidth: 0, align: "middle" } }
   });
-  // Springy-on-demand: physics runs during the initial layout and whenever you drag a
-  // node, then switches OFF once things settle — so it's bouncy to move but never drifts
-  // or rotates while idle (and clicks land cleanly on stationary nodes).
   let calmTimer = null;
   const calm = () => network.setOptions({ physics: false });
   network.once("stabilizationIterationsDone", calm);
   network.on("dragStart", () => { clearTimeout(calmTimer); network.setOptions({ physics: true }); });
   network.on("dragEnd", () => { clearTimeout(calmTimer); calmTimer = setTimeout(calm, 1200); });
-  network.on("click", p => { if (p.nodes.length) selectNode(p.nodes[0]); else clearFocus(); });
+  network.on("click", handleGraphClick);
+  network.on("afterDrawing", syncZoom);
+  document.getElementById("mapZoom").disabled = false;
+  refreshFocus();
+  syncZoom();
 }
 
 function buildPillarLegend() {
@@ -179,7 +335,7 @@ function buildPillarLegend() {
     const el = document.createElement("label");
     el.className = "chip";
     el.innerHTML = `<input type="checkbox" checked data-pillar="${p.id}"><span class="dot" style="background:${p.color}"></span>${p.label}`;
-    el.querySelector("input").addEventListener("change", e => { pillarOn[p.id] = e.target.checked; applyPillarVisibility(); });
+    el.querySelector("input").addEventListener("change", e => { pillarOn[p.id] = e.target.checked; applyServiceVisibility(); });
     box.appendChild(el);
   });
 }
@@ -192,20 +348,26 @@ function buildGraph() {
     byId[c.id] = { kind: "category", ...c };
     N.push({ id: c.id, label: c.label, shape: "dot", size: 30, color: { background: HUB, border: "#0e4b58" }, font: { size: 16, color: "#000000", face: "system-ui", bold: "700" }, mass: 3 });
   });
-  data.partners.forEach(p => {
+  const publishedProviders = new Set(data.services.map(service => service.partner));
+  data.partners.filter(p => publishedProviders.has(p.id)).forEach(p => {
     byId[p.id] = { kind: "partner", ...p };
-    N.push({ id: p.id, label: p.label, shape: "box", color: { background: PARTNER, border: "#33414c" }, font: { size: 12, color: "#fff", face: "system-ui" }, margin: 6 });
+    N.push({ id: p.id, label: p.label, shape: "box", margin: 6,
+      color: { background: PARTNER, border: "#33414c", highlight: {background: "#c6e5ef", border: "#286576"},
+               hover: {background: "#dfedf2", border: "#47717e"} },
+      font: { size: 12, color: "#fff", face: "system-ui" },
+      chosen: { label(values) { values.color = "#173744"; values.mod = "bold"; } } });
   });
+  data.services.sort((a, b) => Number(a.partner === CREATIVE_SPARK) - Number(b.partner === CREATIVE_SPARK));
   data.services.forEach(s => {
     byId[s.id] = { kind: "service", ...s };
-    svcPillar[s.id] = s.pillar;
-    const col = pillarColor[s.pillar] || "#7f8c8d";
-    N.push({ id: s.id, label: s.label, shape: "dot", size: 14, color: { background: col, border: shade(col) }, font: { size: 11, color: "#33414c", face: "system-ui" }, title: `${s.label}\n${s.desc}` });
+    const col = s.availability === "OutOfStock" ? "#a8b1b8" : pillarColor[s.pillar] || "#7f8c8d";
+    N.push({ id: s.id, label: s.label, shape: "dot", size: 14, color: { background: col, border: shade(col) }, font: { size: 11, color: "#33414c", face: "system-ui" }, title: `${s.label}\n${s.desc}\n${FXCChat.serviceFacts(s).join("\n")}` });
     E.push({ id: `e-cat-${s.id}`, from: s.id, to: s.category, color: { color: "#8a97a0", opacity: 0.7 }, width: 1.6 });
     if (s.soft) E.push({ id: `e-soft-${s.id}`, from: s.id, to: s.soft, color: { color: "#b7c2c9", opacity: 0.6 }, width: 1, dashes: [4, 4] });
     E.push({ id: `e-par-${s.id}`, from: s.id, to: s.partner, color: { color: "#cfd8de", opacity: 0.9 }, width: 1 });
   });
   data.roles.forEach((r, i) => {
+    if (!byId[r.partner] || !byId[r.target]) return;
     E.push({ id: `e-role-${i}`, from: r.partner, to: r.target, label: r.rel, color: { color: "#c9b7d6", opacity: 0.8 }, width: 1, dashes: [2, 4], font: { size: 8, color: "#9b7fb0" } });
   });
 
@@ -214,64 +376,279 @@ function buildGraph() {
 }
 
 /* ---------- focus / highlight ---------- */
-// Which service owns an edge (for pillar-driven hide); null for consortium-role edges.
-function edgeServiceOff(eid) {
-  let sid = null;
-  if (eid.startsWith("e-cat-")) sid = eid.slice(6);
-  else if (eid.startsWith("e-par-")) sid = eid.slice(6);
-  else if (eid.startsWith("e-soft-")) sid = eid.slice(7);
-  return sid && svcPillar[sid] ? !pillarOn[svcPillar[sid]] : false;
+function serviceVisible(service) {
+  return pillarOn[service.pillar] && (!hideOutOfStock || service.availability !== "OutOfStock");
 }
-// Single place that decides edge visibility: honours the focus/filter set, the pillar
-// checkboxes, AND the "Secondary categories" toggle (dashed e-soft-* edges).
-function applyEdges() {
-  edges.update(edges.getIds().map(eid => ({
-    id: eid,
-    hidden: edgeServiceOff(eid) || (curEdgeSet && !curEdgeSet.has(eid)) || (eid.startsWith("e-soft-") && !showSecondary)
-  })));
+function nodeVisible(id) {
+  const node = byId[id];
+  if (!node) return false;
+  if (node.kind === "partner") return showDeliveryPartners && providersInView.has(id);
+  return node.kind !== "service" || serviceVisible(node);
 }
-// Hide/show whole service nodes by their pillar checkbox, then reconcile edges.
-function applyPillarVisibility() {
-  nodes.update(data.services.map(s => ({ id: s.id, hidden: !pillarOn[s.pillar] })));
-  applyEdges();
+function refreshFocus() {
+  if (!data) return;
+  const roots = focusRoots;
+  const highlighted = roots && new Set([...roots].filter(id => byId[id]?.kind === "category"));
+  const keepEdges = new Set();
+  providersInView = new Set();
+  for (const s of data.services) {
+    if (!serviceVisible(s)) continue;
+    if (roots) {
+      const direct = roots.has(s.id);
+      const primary = direct || roots.has(s.category);
+      const secondary = showSecondary && s.soft && (direct || roots.has(s.soft));
+      if (!primary && !secondary && !roots.has(s.partner)) continue;
+      highlighted.add(s.id);
+      if (primary) { highlighted.add(s.category); keepEdges.add(`e-cat-${s.id}`); }
+      if (secondary) { highlighted.add(s.soft); keepEdges.add(`e-soft-${s.id}`); }
+      if (showDeliveryPartners) { highlighted.add(s.partner); keepEdges.add(`e-par-${s.id}`); }
+    }
+    providersInView.add(s.partner);
+  }
+  if (roots && showDeliveryPartners) {
+    data.roles.forEach((role, i) => {
+      if (!providersInView.has(role.partner) || !nodeVisible(role.target)) return;
+      if (byId[role.target].kind === "service" && !highlighted.has(role.target)) return;
+      if (roots.has(role.partner) || roots.has(role.target)) {
+        highlighted.add(role.target);
+        keepEdges.add(`e-role-${i}`);
+      }
+    });
+  }
+  curNodeSet = highlighted;
+  if (!nodes || !edges) { announceView(); return; }
+  nodes.update(nodes.getIds().map(id => {
+    const style = !highlighted || highlighted.has(id) ? baseNode[id]
+      : { color: { background: FADE_NODE, border: FADE_NODE }, font: { color: FADE_FONT } };
+    return { id, hidden: !nodeVisible(id), ...style };
+  }));
+  edges.update(edges.getIds().map(id => {
+    const edge = edges.get(id);
+    return { id, hidden: !nodeVisible(edge.from) || !nodeVisible(edge.to)
+      || (!showSecondary && id.startsWith("e-soft-")) || (!!roots && !keepEdges.has(id)) };
+  }));
+  announceView();
+}
+function viewName() {
+  return focusAnchorId ? byId[focusAnchorId].label : focusRoots === null ? "All services" : "Search results";
+}
+function setPinned(pinned) {
+  viewPinned = pinned;
+  document.getElementById("togglePin").checked = pinned;
+  const status = document.getElementById("pinStatus");
+  status.hidden = !pinned;
+  status.textContent = pinned ? `Pinned: ${viewName()}` : "";
+  status.title = status.textContent;
+  announceView();
+}
+function restoreGraphSelection() {
+  if (!network) return;
+  if (focusAnchorId && nodeVisible(focusAnchorId)) network.selectNodes([focusAnchorId]);
+  else network.unselectAll();
+}
+function handleGraphClick(event) {
+  if (event.nodes.length) {
+    if (!nodeVisible(event.nodes[0])) { restoreGraphSelection(); return; }
+    if (viewPinned) inspectNode(event.nodes[0]);
+    else selectNode(event.nodes[0]);
+  } else if (!viewPinned) clearFocus();
+  else restoreGraphSelection();
+}
+function applyServiceVisibility() {
+  if (!data) return;
+  refreshFocus();
+  const anchor = byId[focusAnchorId];
+  if (anchor && (anchor.kind === "partner" ? !providersInView.has(anchor.id) : !nodeVisible(anchor.id))) {
+    clearFocus();
+    return;
+  }
+  if (selectedId && !nodeVisible(selectedId)) {
+    if (panelView === "details" && nodeVisible(focusAnchorId)) inspectNode(focusAnchorId);
+    else clearInspection();
+  }
+  restoreGraphSelection();
+  refreshPanel();
 }
 function selectNode(id) {
-  const neighbours = new Set(network.getConnectedNodes(id));
-  neighbours.add(id);
-  const keepEdges = new Set(network.getConnectedEdges(id));
-  nodes.update(nodes.getIds().map(nid => neighbours.has(nid)
-    ? { id: nid, color: baseNode[nid].color, font: baseNode[nid].font }
-    : { id: nid, color: { background: FADE_NODE, border: FADE_NODE }, font: { color: FADE_FONT } }));
-  curNodeSet = neighbours; curEdgeSet = keepEdges; applyEdges();
-  network.selectNodes([id]);
-  showPanel(id);
+  if (!nodeVisible(id)) return;
+  setPinned(false);
+  document.getElementById("search").value = "";
+  focusAnchorId = id;
+  selectedId = id;
+  focusRoots = new Set([id]);
+  refreshFocus();
+  inspectNode(id);
+}
+function inspectNode(id) {
+  if (!nodeVisible(id)) return;
+  selectedId = id;
+  restoreGraphSelection();
+  renderDetails(id);
+  if (!panelView) setPanelView("details");
+  announceView();
 }
 function clearFocus() {
-  nodes.update(nodes.getIds().map(nid => ({ id: nid, color: baseNode[nid].color, font: baseNode[nid].font })));
-  curNodeSet = null; curEdgeSet = null; applyEdges();
-  closePanel();
+  if (panelView === "details") setPanelView(null);
+  document.getElementById("search").value = "";
+  setPinned(false);
+  selectedId = null;
+  focusAnchorId = null;
+  focusRoots = null;
+  refreshFocus();
+  network?.unselectAll();
+  clearInspection();
 }
 
+/* ---------- camera ---------- */
+function zoomTargets() {
+  if (selectedId && selectedId !== focusAnchorId) return [selectedId].filter(nodeVisible);
+  if (focusAnchorId && byId[focusAnchorId].kind === "service") return [focusAnchorId].filter(nodeVisible);
+  const targets = [...(focusAnchorId ? curNodeSet || [focusAnchorId] : focusRoots || [])].filter(nodeVisible);
+  return targets.length || !focusRoots?.size ? targets : activeServices().map(service => service.id);
+}
+function announceView() {
+  if (panelView === "details" && !selectedId) renderServicePicker();
+  document.getElementById("zoomSelection").disabled = !network || !zoomTargets().length;
+  document.dispatchEvent(new Event("fxc-context-change"));
+}
+function cameraAnimation() {
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? false : { duration: 270, easingFunction: "easeInOutQuad" };
+}
+function zoomToSelection() {
+  const targets = zoomTargets();
+  if (!network || !targets.length) return;
+  const graph = document.getElementById("graph");
+  let width = graph.clientWidth, height = graph.clientHeight;
+  if (panelView) {
+    const panel = document.getElementById("panel");
+    if (panel.offsetWidth >= width - 1) height -= panel.offsetHeight;
+    else width -= panel.offsetWidth;
+  }
+  if (width <= 0 || height <= 0) return;
+  const boxes = targets.map(id => network.getBoundingBox(id));
+  const left = Math.min(...boxes.map(b => b.left)), right = Math.max(...boxes.map(b => b.right));
+  const top = Math.min(...boxes.map(b => b.top)), bottom = Math.max(...boxes.map(b => b.bottom));
+  const padding = Math.min(32, width / 8, height / 8);
+  const scale = Math.min(1.65, (width - 2 * padding) / Math.max(1, right - left),
+                                 (height - 2 * padding) / Math.max(1, bottom - top));
+  network.moveTo({position: {x: (left + right) / 2, y: (top + bottom) / 2}, scale,
+    offset: {x: (width - graph.clientWidth) / 2, y: (height - graph.clientHeight) / 2}, animation: cameraAnimation()});
+  syncZoom();
+}
+let lastZoomPercent = null;
+function syncZoom() {
+  if (!network) return;
+  const percent = Math.max(1, Math.round(network.getScale() * 100));
+  if (percent === lastZoomPercent) return;
+  lastZoomPercent = percent;
+  const slider = document.getElementById("mapZoom");
+  slider.min = Math.min(5, percent);
+  slider.max = Math.max(250, percent);
+  slider.value = percent;
+  slider.setAttribute("aria-valuetext", percent + "%");
+  document.getElementById("zoomValue").textContent = percent + "%";
+}
+document.getElementById("zoomSelection").onclick = zoomToSelection;
+document.getElementById("mapZoom").addEventListener("input", e => {
+  if (!network) return;
+  network.moveTo({position: network.getViewPosition(), scale: Number(e.target.value) / 100, animation: false});
+  syncZoom();
+});
+
 /* ---------- search ---------- */
-document.getElementById("search").addEventListener("input", e => {
-  const q = e.target.value.trim().toLowerCase();
+function applySearch() {
+  if (!data) return;
+  const q = document.getElementById("search").value.trim().toLowerCase();
   if (!q) { clearFocus(); return; }
+  setPinned(false);
+  focusAnchorId = null;
+  clearInspection();
+  network?.unselectAll();
   const hits = new Set();
   Object.values(byId).forEach(r => {
     const hay = `${r.label} ${r.desc || ""} ${r.route || ""} ${r.portfolio || ""}`.toLowerCase();
     if (hay.includes(q)) hits.add(r.id);
   });
-  // include direct neighbours of hits so matches aren't floating
-  const keepN = new Set(hits), keepE = new Set();
-  hits.forEach(id => { network.getConnectedNodes(id).forEach(n => keepN.add(n)); network.getConnectedEdges(id).forEach(x => keepE.add(x)); });
-  nodes.update(nodes.getIds().map(nid => keepN.has(nid)
-    ? { id: nid, color: baseNode[nid].color, font: baseNode[nid].font }
-    : { id: nid, color: { background: FADE_NODE, border: FADE_NODE }, font: { color: FADE_FONT } }));
-  curNodeSet = keepN; curEdgeSet = keepE; applyEdges();
-});
+  focusRoots = hits;
+  refreshFocus();
+}
+document.getElementById("search").addEventListener("input", applySearch);
 
 /* ---------- detail panel ---------- */
-function showPanel(id) {
+function categoryServiceGroups(id) {
+  const primary = [], secondary = [], seen = new Set();
+  data.services.forEach(service => {
+    if (!serviceVisible(service) || seen.has(service.id)) return;
+    if (service.category === id) primary.push(service);
+    else if (showSecondary && service.soft === id) secondary.push(service);
+    else return;
+    seen.add(service.id);
+  });
+  return { primary, secondary };
+}
+function categoryLists(id) {
+  const {primary, secondary} = categoryServiceGroups(id);
+  const links = services => services.map(s => link(s.id, `${s.label} · ${byId[s.partner].label}`)).join("");
+  const group = (name, services) => `<h3 class="service-group">${name} (${services.length})</h3>${links(services)}`;
+  const other = s => s.partner !== CREATIVE_SPARK;
+  if (primary.some(s => !other(s)) && secondary.some(other)) {
+    const primaryOthers = primary.filter(other), secondaryOthers = secondary.filter(other);
+    const sparkLinks = (services, role) => services.filter(s => !other(s)).map(s => link(s.id, `${s.label} · ${role}`)).join("");
+    const count = primary.length + secondary.length - primaryOthers.length - secondaryOthers.length;
+    return (primaryOthers.length ? group("Primary Services", primaryOthers) : "") + group("Secondary Services", secondaryOthers)
+      + `<h3 class="service-group">Creative Spark (${count})</h3>` + sparkLinks(primary, "Primary") + sparkLinks(secondary, "Secondary");
+  }
+  return group("Primary Services", primary) + (showSecondary ? group("Secondary Services", secondary) : "");
+}
+function setPanelView(view) {
+  if (panelView === view) return;
+  panelView = view;
+  const panel = document.getElementById("panel");
+  const rail = document.getElementById("panelRail");
+  panel.inert = !view;
+  panel.classList.toggle("open", !!view);
+  if (rail) {
+    rail.setAttribute("aria-expanded", String(!!view));
+    rail.setAttribute("aria-label", view ? "Close side panel" : "Open side panel");
+    rail.title = view ? "Close panel" : "Open panel";
+  }
+  if (view) {
+    lastPanelView = view;
+    panel.dataset.view = view;
+    document.getElementById("serviceDetails").hidden = view !== "details";
+    if (view === "details" && !selectedId) renderServicePicker();
+    for (const [name, tab] of Object.entries(panelTabs)) {
+      tab.setAttribute("aria-selected", String(name === view));
+      tab.tabIndex = name === view ? 0 : -1;
+    }
+  }
+  document.getElementById("chat").classList.toggle("open", view === "finder");
+  document.getElementById("askAi").setAttribute("aria-expanded", String(view === "finder"));
+  finder?.update();
+  if (view === "finder") finder?.poll();
+}
+function refreshPanel() {
+  if (selectedId) renderDetails(selectedId);
+}
+function renderServicePicker() {
+  const body = document.getElementById("panelBody");
+  const services = data ? activeServices() : [];
+  if (!services.length) {
+    const message = catalogueUnavailable ? "Reload the map to load the catalogue." :
+      data ? "No services match this view. Adjust the search or filters to see more services." : "Loading the service catalogue…";
+    body.textContent = message;
+    return;
+  }
+  body.innerHTML = '<label for="panelServicePicker">Choose a Service</label><select id="panelServicePicker"><option value="">Select a service…</option>' +
+    services.map(service => `<option value="${esc(service.id)}">${esc(service.label)}</option>`).join("") + '</select>';
+  document.getElementById("panelServicePicker").onchange = event => {
+    if (!event.target.value) return;
+    handleGraphClick({nodes: [event.target.value]});
+    document.getElementById("serviceDetails").focus({preventScroll: true});
+  };
+}
+function renderDetails(id) {
   const r = byId[id];
   let html = "";
   if (r.kind === "service") {
@@ -280,52 +657,124 @@ function showPanel(id) {
     html = `<div class="kind">Service</div><h2>${esc(r.label)}</h2>
       <span class="pillar-tag" style="background:${pil.color}">${pil.label}</span>
       <p class="desc">${esc(r.desc)}</p>
+      <div class="service-stock">${FXCChat.serviceFacts(r, { compactStock: true }).map(fact => `<p>${esc(fact)}</p>`).join("")}</div>
       <dl>
         <dt>Category</dt><dd>${esc(cat.label)}${soft ? ` · <span style="color:var(--muted)">secondary: ${esc(soft.label)}</span>` : ""}</dd>
-        <dt>Delivered by</dt><dd>${link(par.id, par.label)}<div class="contact">${esc(par.contact)}</div></dd>
+        <dt>Delivered By</dt><dd>${nodeVisible(par.id) ? link(par.id, par.label) : esc(par.label)}<div class="contact">${esc(par.contact)}</div></dd>
       </dl>
       <details class="svc-details">
-        <summary>Full details</summary>
+        <summary>Full Details</summary>
         <dl>
           <dt>Duration</dt><dd>${esc(r.duration || "—")}</dd>
-          <dt>Service lead</dt><dd>${esc(r.service_lead || "—")}</dd>
+          <dt>Service Lead</dt><dd>${esc(r.service_lead || "—")}</dd>
         </dl>
         <div class="full-desc">${esc(r.full || "").replace(/\n+/g, "<br><br>")}</div>
       </details>
       ${r.url ? `<a class="ext-link" href="${esc(r.url)}" target="_blank" rel="noopener">View on FactoryXChange ↗</a>` : ""}`;
   } else if (r.kind === "partner") {
-    const svcs = data.services.filter(s => s.partner === r.id);
+    const svcs = activeServices().filter(s => s.partner === r.id);
     html = `<div class="kind">Partner</div><h2>${esc(r.label)}</h2>
       <p class="desc">${esc(r.full)}</p>
       <dl>
       ${r.website ? `<dt>Website</dt><dd><a class="in-link" href="${esc(r.website)}" target="_blank" rel="noopener">${esc(r.website.replace(/^https?:\/\/(www\.)?/, ""))} ↗</a></dd>` : ""}
       <dt>Portfolio</dt><dd>${esc(r.portfolio)}</dd>
-      <dt>Route a client here when…</dt><dd>${esc(r.route)}</dd>
-      <dt>Resourcing contact</dt><dd class="contact">${esc(r.contact)}</dd></dl>`;
+      <dt>Route a Client Here When…</dt><dd>${esc(r.route)}</dd>
+      <dt>Resourcing Contact</dt><dd class="contact">${esc(r.contact)}</dd></dl>`;
     if (!r.sells) html += `<div class="role-note">Consortium role — no client-bookable service.</div>`;
-    if (svcs.length) { html += `<dt style="font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-top:16px">Services (${svcs.length})</dt>`; svcs.forEach(s => html += link(s.id, s.label)); }
+    if (svcs.length) { html += `<dt style="font-size:11px;text-transform:none;letter-spacing:.04em;color:var(--muted);margin-top:16px">Services (${svcs.length})</dt>`; svcs.forEach(s => html += link(s.id, s.label)); }
   } else {
-    const svcs = data.services.filter(s => s.category === r.id)
-      .sort((a, b) => (b.partner === PIN_PARTNER) - (a.partner === PIN_PARTNER));
-    const soft = data.services.filter(s => s.soft === r.id);
-    html = `<div class="kind">Category</div><h2>${esc(r.label)}</h2>
-      <p class="desc">${svcs.length} services primarily here${soft.length ? `, plus ${soft.length} with this as a soft category` : ""}.</p>`;
-    svcs.forEach(s => html += link(s.id, `${s.label} · ${byId[s.partner].label}`));
+    html = `<div class="kind">Category</div><h2>${esc(r.label)}</h2>${categoryLists(r.id)}`;
   }
+  const anchor = focusAnchorId && byId[focusAnchorId];
+  const back = anchor && anchor.kind === "category" && id !== focusAnchorId
+    ? `<button type="button" id="panelBack">Back to ${esc(anchor.label)}</button>` : "";
+  const focus = r.kind === "service" ? `<button type="button" id="focusService">Focus on This Service</button>` : "";
+  if (back || focus) html = `<div class="panel-actions">${back}${focus}</div>${html}`;
   document.getElementById("panelBody").innerHTML = html;
-  document.getElementById("panel").classList.add("open");
-  document.querySelectorAll("#panel a.node-link").forEach(a => a.onclick = () => selectNode(a.dataset.id));
+  document.querySelectorAll("#panel a.node-link").forEach(a => a.onclick = event => { event.preventDefault(); inspectNode(a.dataset.id); });
+  const backButton = document.getElementById("panelBack"), focusButton = document.getElementById("focusService");
+  if (backButton) backButton.onclick = () => inspectNode(focusAnchorId);
+  if (focusButton) focusButton.onclick = () => selectNode(id);
 }
-function link(id, label) { return `<a class="node-link" data-id="${id}">${esc(label)}</a>`; }
-function closePanel() { document.getElementById("panel").classList.remove("open"); }
-document.getElementById("panelClose").onclick = () => { closePanel(); network.unselectAll(); };
-document.getElementById("reset").onclick = () => { document.getElementById("search").value = ""; clearFocus(); network.fit({ animation: true }); };
-document.getElementById("toggleSecondary").addEventListener("change", e => { showSecondary = e.target.checked; applyEdges(); });
+function link(id, label) { return `<a class="node-link" href="#" data-id="${esc(id)}">${esc(label)}</a>`; }
+function clearInspection() {
+  if (panelView === "details" && selectedId) setPanelView(null);
+  selectedId = null;
+  announceView();
+}
+function dismissPanel() {
+  const fromFinder = panelView === "finder";
+  setPanelView(null);
+  if (!fromFinder) clearInspection();
+  document.getElementById(fromFinder ? "askAi" : "graph").focus({preventScroll: true});
+}
+document.getElementById("panelClose").onclick = dismissPanel;
+document.getElementById("panelRail").onclick = () => {
+  if (panelView) {
+    setPanelView(null);
+    document.getElementById("panelRail").focus({preventScroll: true});
+    return;
+  }
+  setPanelView(lastPanelView || "finder");
+};
+document.getElementById("askAi").onclick = () => {
+  if (panelView === "finder") { dismissPanel(); return; }
+  setPanelView("finder");
+  const input = document.getElementById("chatInput");
+  (matchMedia("(pointer: coarse)").matches || input.disabled ? panelTabs.finder : input).focus({preventScroll: true});
+};
+for (const [name, tab] of Object.entries(panelTabs)) {
+  tab.onclick = () => setPanelView(name);
+}
+document.getElementById("panelTabs").addEventListener("keydown", event => {
+  const tabs = Object.values(panelTabs);
+  let target;
+  switch (event.key) {
+    case "Home": target = tabs[0]; break;
+    case "End": target = tabs.at(-1); break;
+    case "ArrowLeft":
+    case "ArrowRight": target = tabs.find(tab => tab !== event.target) || tabs[0]; break;
+    default: return;
+  }
+  event.preventDefault();
+  target.focus();
+  target.click();
+});
+document.getElementById("reset").onclick = () => {
+  clearFocus();
+  network?.fit({ nodes: nodes.getIds().filter(nodeVisible), animation: cameraAnimation() });
+};
+document.getElementById("toggleSecondary").addEventListener("change", e => { showSecondary = e.target.checked; applyServiceVisibility(); });
+document.getElementById("toggleDelivery").addEventListener("change", e => { showDeliveryPartners = e.target.checked; applyServiceVisibility(); });
+document.getElementById("togglePin").addEventListener("change", e => setPinned(e.target.checked));
+document.getElementById("hideOutOfStock").addEventListener("change", e => { hideOutOfStock = e.target.checked; applyServiceVisibility(); });
 
 /* ---------- copy AI context (static-safe: works with no server) ---------- */
-// Services currently in view = pillar checkbox on, and inside the current focus/search set (if any).
 function activeServices() {
-  return data.services.filter(s => pillarOn[s.pillar] && (curNodeSet === null || curNodeSet.has(s.id)));
+  return data.services.filter(s => serviceVisible(s) && (curNodeSet === null || curNodeSet.has(s.id)));
+}
+function mapChatContext() {
+  if (!data) return {
+    focus_ids: [], selected_id: null, catalogue_revision: null, hide_out_of_stock: hideOutOfStock,
+    loading: !catalogueUnavailable, unavailable: catalogueUnavailable,
+    label: catalogueUnavailable ? "Service catalogue unavailable" : "Loading the service catalogue…"
+  };
+  const services = activeServices();
+  const searchQuery = document.getElementById("search").value.trim();
+  const pillarsFiltered = Object.values(pillarOn).includes(false);
+  const filtered = !!(searchQuery || focusAnchorId || pillarsFiltered || hideOutOfStock);
+  const selection = selectedId && services.some(service => service.id === selectedId || service.partner === selectedId
+    || service.category === selectedId || (showSecondary && service.soft === selectedId)) ? byId[selectedId] : null;
+  const label = [`${services.length} visible service${services.length === 1 ? "" : "s"}`];
+  if (services.length) label.push(filtered ? "Filtered view" : "Whole catalogue");
+  if (searchQuery) label.push(`Search: ${searchQuery}`);
+  else if (focusAnchorId || selection) label.push(`View: ${viewName()}`);
+  if (selection && selectedId !== focusAnchorId) label.push(`Inspecting: ${selection.label}`);
+  if (pillarsFiltered) label.push("Pillars filtered");
+  if (hideOutOfStock) label.push("Out of stock hidden");
+  return { focus_ids: services.map(service => service.id), selected_id: selection?.id || null,
+    catalogue_revision: catalogueRevision, hide_out_of_stock: hideOutOfStock, filtered,
+    ...(searchQuery ? { search_query: searchQuery } : {}), label: label.join(" · ") };
 }
 function buildContextText(svcs) {
   const cat = Object.fromEntries(data.categories.map(c => [c.id, c.label]));
@@ -338,7 +787,7 @@ function buildContextText(svcs) {
     const p = par[s.partner];
     t += `• ${s.label} — ${p.label} (${p.contact})\n`
        + `  category: ${cat[s.category]}${s.soft ? " / " + cat[s.soft] : ""} · pillar: ${pil[s.pillar]}\n`
-       + `  ${s.desc}\n  ${s.url}\n\n`;
+       + `  ${s.desc}\n  ${FXCChat.serviceFacts(s).join(" · ")}\n  ${s.url || ""}\n\n`;
   });
   return t;
 }
@@ -351,61 +800,8 @@ document.getElementById("copyCtx").onclick = () => {
     .catch(() => toast("Copy failed — check clipboard permissions"));
 };
 
-/* ---------- Ask AI (grounded chat: Cloudflare Worker in prod, local /api/chat in dev) ---------- */
-const chatEl = document.getElementById("chat");
-document.getElementById("askAi").onclick = () => {
-  chatEl.classList.add("open");
-  if (!chatEl.dataset.seeded) { addMsg("ai", "Hi — tell me what a client needs and I'll point to FXC services that fit. Try: “reduce waste on my production line”, “NIS2 compliance”, or “funding to buy a machine”."); chatEl.dataset.seeded = "1"; }
-  document.getElementById("chatInput").focus();
-};
-document.getElementById("chatClose").onclick = () => chatEl.classList.remove("open");
-function addMsg(role, text) {
-  const d = document.createElement("div"); d.className = "msg " + role;
-  d.innerHTML = role === "ai" ? renderAnswer(text) : esc(text);
-  const box = document.getElementById("chatMsgs"); box.appendChild(d); box.scrollTop = box.scrollHeight; return d;
-}
-function renderAnswer(t) {
-  let h = esc(t);
-  // markdown links [text](url), then any bare urls not already linked
-  h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-  h = h.replace(/(^|[^"'>])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
-  // markdown the model actually uses: #headers -> bold line, **bold**, * / - bullets, *italic*
-  h = h.replace(/^\s*#{1,6}\s*(.+)$/gm, '<strong>$1</strong>');
-  h = h.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
-  h = h.replace(/^\s*[*-]\s+/gm, '• ');
-  h = h.replace(/\*([^*\n]+?)\*/g, '<em>$1</em>');
-  return h.replace(/\n/g, "<br>");
-}
-document.getElementById("chatForm").addEventListener("submit", async e => {
-  e.preventDefault();
-  const inp = document.getElementById("chatInput"); const q = inp.value.trim(); if (!q) return;
-  addMsg("user", q); inp.value = "";
-  chatHistory.push({ role: "user", text: q });
-  const thinking = addMsg("ai", "…");
-  try {
-    const endpoint = CHAT_WORKER_URL || "/api/chat";
-    const r = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: chatHistory.slice(-8), focus: activeServices().map(s => s.id) }) });
-    const j = await r.json();
-    if (j.reply) {
-      chatHistory.push({ role: "assistant", text: j.reply });
-      thinking.innerHTML = renderAnswer(j.reply);
-    } else {
-      // Worker returned an error (not a reply) — surface it and roll back this
-      // failed turn so it doesn't linger in history and re-break the next send.
-      chatHistory.pop();
-      thinking.textContent = j.error ? `Couldn't send that — ${j.error}` : "No response — please try again.";
-    }
-  } catch (err) {
-    thinking.textContent = "Chat unavailable — start the chat server:  python chat_server.py";
-  }
-  document.getElementById("chatMsgs").scrollTop = 1e9;
-});
-document.getElementById("chatInput").addEventListener("keydown", e => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); document.getElementById("chatForm").requestSubmit(); }
-});
-
 /* ---------- utils ---------- */
-function esc(s) { return (s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 function shade(hex) { const n = parseInt(hex.slice(1), 16); const r = Math.max(0, (n >> 16) - 30), g = Math.max(0, ((n >> 8) & 255) - 30), b = Math.max(0, (n & 255) - 30); return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`; }
 </script>
 </body>

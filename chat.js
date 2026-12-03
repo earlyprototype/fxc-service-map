@@ -1,0 +1,439 @@
+(function (root) {
+  'use strict';
+
+  const CHAT_WORKER_URL = 'https://fxc-service-chat.earlyprototype.workers.dev';
+
+  function marketPrice(service) {
+    const value = service.price;
+    if (value == null || String(value).trim() === '') return null;
+    const number = Number(String(value).replace(/,/g, ''));
+    return Number.isFinite(number)
+      ? new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR' }).format(number)
+      : `${String(value)} EUR`;
+  }
+
+  function serviceFacts(service, { compactStock = false } = {}) {
+    const facts = [];
+    const inventory = String(service.inventory ?? '').trim();
+    if (!compactStock) {
+      if (service.availability === 'OutOfStock') facts.push('Out of stock');
+      else if (service.availability === 'InStock') facts.push('In stock');
+      else facts.push('Stock status unknown');
+      if (service.availability_as_of) facts.push(`Stock checked ${service.availability_as_of}`);
+      else if (inventory) facts.push('Workbook snapshot with no recorded date.');
+    }
+    if (inventory || compactStock) facts.push(`Stock: ${inventory || '—'}`);
+    if (service.booking_status) facts.push(service.booking_status);
+    if (Number.isFinite(service.client_charge_eur)) {
+      const charge = new Intl.NumberFormat('en-IE', {
+        style: 'currency', currency: 'EUR', minimumFractionDigits: 0
+      }).format(service.client_charge_eur);
+      const funding = service.funding_discount_percent === 100 ? ' (fully funded)' : '';
+      facts.push(`Cost for eligible clients · ${charge}${funding}`);
+    }
+    const price = marketPrice(service);
+    if (price !== null) facts.push(`Market value · ${price}`);
+    return facts;
+  }
+
+  function createMarkdownRenderer(document) {
+    const node = (tag, text) => {
+      const result = document.createElement(tag);
+      if (text !== undefined) result.textContent = text;
+      return result;
+    };
+    const text = (parent, value) => parent.append(document.createTextNode(value));
+    const escaped = (value, index) => {
+      let count = 0;
+      while (index > 0 && value[--index] === '\\') count++;
+      return count % 2 === 1;
+    };
+    const run = (value, index, char) => {
+      let end = index;
+      while (value[end] === char) end++;
+      return end - index;
+    };
+    function closing(value, start, marker) {
+      for (let i = start; i < value.length; i++) {
+        if (escaped(value, i)) continue;
+        if (value[i] === '`') {
+          const ticks = '`'.repeat(run(value, i, '`'));
+          const end = value.indexOf(ticks, i + ticks.length);
+          if (end >= 0) { i = end + ticks.length - 1; continue; }
+        }
+        if (value[i] !== marker[0]) continue;
+        const count = run(value, i, marker[0]);
+        const eligible = marker.length === 1 ? count === 1 || count === 3 : count >= marker.length && count <= 3;
+        if (eligible && i > start && !/\s/.test(value[i - 1])) {
+          const at = i + count - marker.length;
+          if (marker[0] !== '_' || !/[\p{L}\p{N}_]/u.test(value[at + marker.length] || '')) return at;
+        }
+        i += count - 1;
+      }
+      return -1;
+    }
+    function linkAt(value, start) {
+      let close = start + 1;
+      for (; close < value.length; close++) {
+        if (value[close] === ']' && !escaped(value, close)) break;
+        if (value[close] === '[' && !escaped(value, close)) return null;
+      }
+      if (value[close + 1] !== '(') return null;
+      let depth = 1, end = close + 2;
+      for (; end < value.length; end++) {
+        if (escaped(value, end)) continue;
+        if (value[end] === '(') depth++;
+        if (value[end] === ')' && --depth === 0) break;
+      }
+      if (end >= value.length) return null;
+      return { label: value.slice(start + 1, close), href: value.slice(close + 2, end), end: end + 1 };
+    }
+    function safeLink(href) {
+      if (!/^https?:\/\//i.test(href) || /[\s\u0000-\u001f\u007f]/.test(href)) return null;
+      try {
+        const url = new URL(href);
+        return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
+      } catch { return null; }
+    }
+    function link(href) {
+      const anchor = node('a');
+      anchor.href = href;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      return anchor;
+    }
+    function inline(parent, value, depth = 0, links = true) {
+      if (depth > 10 || value.length > 20000) { text(parent, value); return; }
+      let plain = '';
+      const flush = () => { if (plain) { text(parent, plain); plain = ''; } };
+      for (let i = 0; i < value.length;) {
+        const char = value[i];
+        if (char === '\\' && /[\\`*_{}\[\]()#+.!>|\-]/.test(value[i + 1] || '')) {
+          plain += value[i + 1]; i += 2; continue;
+        }
+        if (char === '<') {
+          const end = value.indexOf('>', i + 1);
+          if (end >= 0) { plain += value.slice(i, end + 1); i = end + 1; continue; }
+        }
+        if (char === '`') {
+          const marker = '`'.repeat(run(value, i, '`'));
+          let end = value.indexOf(marker, i + marker.length);
+          while (end >= 0 && (value[end - 1] === '`' || value[end + marker.length] === '`')) end = value.indexOf(marker, end + marker.length);
+          if (end >= 0) {
+            flush(); parent.append(node('code', value.slice(i + marker.length, end))); i = end + marker.length; continue;
+          }
+        }
+        const image = char === '!' && value[i + 1] === '[';
+        if (image || (links && char === '[')) {
+          const found = linkAt(value, i + (image ? 1 : 0));
+          if (found) {
+            if (image) plain += value.slice(i, found.end);
+            else {
+              flush();
+              const href = safeLink(found.href);
+              if (href) {
+                const anchor = link(href);
+                inline(anchor, found.label, depth + 1, false); parent.append(anchor);
+              } else inline(parent, found.label, depth + 1, false);
+            }
+            i = found.end; continue;
+          }
+        }
+        if (links && (char === 'h' || char === 'H') && !/[\w]/.test(value[i - 1] || '')) {
+          const match = /^https?:\/\/[^\s<>"'`]+/i.exec(value.slice(i));
+          if (match) {
+            let url = match[0].replace(/[.,;:!?]+$/, '');
+            if (url.endsWith(')') && url.split(')').length > url.split('(').length) url = url.slice(0, -1);
+            const href = safeLink(url);
+            if (href) {
+              flush();
+              const anchor = link(href);
+              anchor.textContent = url;
+              parent.append(anchor);
+              i += url.length;
+              continue;
+            }
+          }
+        }
+        if (char === '*' || char === '_') {
+          const count = run(value, i, char);
+          const marker = char.repeat(count);
+          const intraword = char === '_' && /[\p{L}\p{N}_]/u.test(value[i - 1] || '');
+          if (count <= 3 && !intraword && value[i + count] && !/\s/.test(value[i + count])) {
+            const end = closing(value, i + count, marker);
+            if (end >= 0) {
+              flush();
+              const formatted = node(count === 1 ? 'em' : 'strong');
+              const content = count === 3 ? node('em') : formatted;
+              inline(content, value.slice(i + count, end), depth + 1, links);
+              if (count === 3) formatted.append(content);
+              parent.append(formatted); i = end + count; continue;
+            }
+          }
+          plain += marker; i += count; continue;
+        }
+        plain += char; i++;
+      }
+      flush();
+    }
+    const fence = line => /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const heading = line => /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line);
+    const listItem = line => /^( *)([-+*]|\d+[.)])[ \t]+(.*)$/.exec(line);
+    const quote = line => /^ {0,3}> ?(.*)$/.exec(line);
+    const rule = line => /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line);
+    const startsBlock = line => fence(line) || heading(line) || listItem(line) || quote(line) || rule(line);
+    function tableCells(line) {
+      if (!line?.includes('|')) return null;
+      let row = line.trim();
+      if (row.startsWith('|')) row = row.slice(1);
+      if (row.endsWith('|') && !escaped(row, row.length - 1)) row = row.slice(0, -1);
+      const cells = [];
+      let start = 0;
+      for (let i = 0; i < row.length; i++) {
+        if (row[i] === '|' && !escaped(row, i)) {
+          cells.push(row.slice(start, i).trim());
+          start = i + 1;
+        }
+      }
+      cells.push(row.slice(start).trim());
+      return cells;
+    }
+    function tableHeader(lines, index) {
+      const header = tableCells(lines[index]);
+      if (!header) return null;
+      const divider = tableCells(lines[index + 1]);
+      return divider?.length === header.length && divider.every(cell => /^:?-+:?$/.test(cell)) ? header : null;
+    }
+    function tableRow(section, tag, cells) {
+      const row = node('tr');
+      for (const value of cells) {
+        const cell = node(tag);
+        if (tag === 'th') cell.scope = 'col';
+        inline(cell, value);
+        row.append(cell);
+      }
+      section.append(row);
+    }
+    function blocks(parent, lines, depth = 0) {
+      if (depth > 10) { parent.append(node('p', lines.join('\n'))); return; }
+      for (let i = 0; i < lines.length;) {
+        if (!lines[i].trim()) { i++; continue; }
+        let match = fence(lines[i]);
+        if (match) {
+          const marker = match[1], content = []; i++;
+          const end = new RegExp('^ {0,3}' + marker[0] + '{' + marker.length + ',}[ \\t]*$');
+          while (i < lines.length && !end.test(lines[i])) content.push(lines[i++]);
+          if (i < lines.length) i++;
+          const pre = node('pre'); pre.append(node('code', content.join('\n'))); parent.append(pre); continue;
+        }
+        match = heading(lines[i]);
+        if (match) {
+          const title = node('h' + Math.min(6, match[1].length + 3)); inline(title, match[2]); parent.append(title); i++; continue;
+        }
+        if (rule(lines[i])) { parent.append(node('hr')); i++; continue; }
+        if (quote(lines[i])) {
+          const content = [];
+          while (i < lines.length && (match = quote(lines[i]))) { content.push(match[1]); i++; }
+          const quoted = node('blockquote'); blocks(quoted, content, depth + 1); parent.append(quoted); continue;
+        }
+        match = listItem(lines[i]);
+        if (match) {
+          const indent = match[1].length, ordered = /^\d/.test(match[2]), list = node(ordered ? 'ol' : 'ul');
+          if (ordered && parseInt(match[2], 10) !== 1) list.start = parseInt(match[2], 10);
+          while (i < lines.length) {
+            match = listItem(lines[i]);
+            if (!match || match[1].length !== indent || /^\d/.test(match[2]) !== ordered) break;
+            const content = [match[3]], bodyIndent = lines[i].length - match[3].length; i++;
+            while (i < lines.length) {
+              if (!lines[i].trim()) {
+                let next = i + 1; while (next < lines.length && !lines[next].trim()) next++;
+                if (next >= lines.length || lines[next].search(/\S/) <= indent) { i = next; break; }
+                content.push(''); i++; continue;
+              }
+              const leading = lines[i].search(/\S/);
+              if (leading <= indent) break;
+              content.push(lines[i].slice(Math.min(leading, bodyIndent))); i++;
+            }
+            const item = node('li'); blocks(item, content, depth + 1); list.append(item);
+          }
+          parent.append(list); continue;
+        }
+        const header = tableHeader(lines, i);
+        if (header) {
+          const region = node('div'), table = node('table'), head = node('thead'), body = node('tbody');
+          region.className = 'markdown-table';
+          region.tabIndex = 0;
+          region.setAttribute('role', 'region');
+          region.setAttribute('aria-label', 'Reply table');
+          tableRow(head, 'th', header);
+          i += 2;
+          while (i < lines.length && !startsBlock(lines[i])) {
+            const cells = tableCells(lines[i]);
+            if (!cells) break;
+            tableRow(body, 'td', cells.slice(0, header.length));
+            i++;
+          }
+          table.append(head, body);
+          region.append(table);
+          parent.append(region);
+          continue;
+        }
+        const content = [lines[i++]];
+        while (i < lines.length && lines[i].trim() && !startsBlock(lines[i]) && !tableHeader(lines, i)) content.push(lines[i++]);
+        const paragraph = node('p'); inline(paragraph, content.join('\n')); parent.append(paragraph);
+      }
+    }
+    return function render(value) {
+      const rootEl = node('div'); rootEl.className = 'message-text assistant-markdown';
+      blocks(rootEl, String(value ?? '').replace(/\r\n?/g, '\n').split('\n'));
+      return rootEl;
+    };
+  }
+
+  function mountChat(getContext) {
+    const doc = root.document;
+    const msgsEl = doc.getElementById('chatMsgs');
+    const formEl = doc.getElementById('chatForm');
+    const inputEl = doc.getElementById('chatInput');
+    const sendBtn = doc.getElementById('chatSend');
+    const newBtn = doc.getElementById('chatNew');
+    const contextEl = doc.getElementById('chatContext');
+    const statusEl = doc.getElementById('chatStatus');
+    const activityEl = doc.getElementById('chatActivity');
+    const activityTextEl = doc.getElementById('chatActivityText');
+    const elapsedEl = doc.getElementById('chatElapsed');
+    const markdown = createMarkdownRenderer(doc);
+
+    let chatHistory = [];
+    let busy = false;
+    let timer = null;
+    let startedAt = 0;
+
+    function addBubble(role, text) {
+      const item = doc.createElement('div');
+      item.className = role === 'user' ? 'msg user' : 'msg ai';
+      if (role === 'user') {
+        const div = doc.createElement('div');
+        div.className = 'message-text';
+        div.textContent = text;
+        item.appendChild(div);
+      } else {
+        item.appendChild(markdown(text));
+      }
+      msgsEl.appendChild(item);
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+      return item;
+    }
+
+    function seedGreeting() {
+      msgsEl.replaceChildren();
+      addBubble(
+        'ai',
+        'Hi — tell me what a client needs and I will point to FactoryXChange 2.0 services that fit.\n\nTry: “reduce waste on my production line”, “NIS2 compliance”, or “funding to buy a machine”.'
+      );
+    }
+
+    function setBusy(active) {
+      busy = active;
+      sendBtn.disabled = active;
+      inputEl.disabled = active;
+      if (newBtn) newBtn.disabled = active;
+      msgsEl.setAttribute('aria-busy', String(active));
+      if (activityEl) activityEl.hidden = !active;
+      if (timer) { clearInterval(timer); timer = null; }
+      if (active) {
+        startedAt = Date.now();
+        if (activityTextEl) activityTextEl.textContent = 'Finding matching services…';
+        if (elapsedEl) elapsedEl.textContent = '0s';
+        timer = setInterval(() => {
+          if (elapsedEl) elapsedEl.textContent = `${Math.floor((Date.now() - startedAt) / 1000)}s`;
+        }, 1000);
+      } else {
+        if (activityTextEl) activityTextEl.textContent = '';
+        if (elapsedEl) elapsedEl.textContent = '';
+      }
+    }
+
+    function updateContext() {
+      const ctx = getContext ? getContext() : null;
+      if (contextEl) contextEl.textContent = ctx?.label || '';
+    }
+
+    async function handleSubmit(event) {
+      event.preventDefault();
+      if (busy) return;
+      const q = inputEl.value.trim();
+      if (!q) return;
+
+      statusEl.textContent = '';
+      addBubble('user', q);
+      inputEl.value = '';
+      chatHistory.push({ role: 'user', text: q });
+      setBusy(true);
+
+      try {
+        const ctx = getContext ? getContext() : { focus_ids: [] };
+        const endpoint = CHAT_WORKER_URL || '/api/chat';
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: chatHistory.slice(-8),
+            focus: Array.isArray(ctx?.focus_ids) ? ctx.focus_ids : []
+          })
+        });
+        const data = await res.json();
+        if (data && data.reply) {
+          chatHistory.push({ role: 'assistant', text: data.reply });
+          addBubble('ai', data.reply);
+        } else {
+          chatHistory.pop();
+          addBubble('ai', data?.error ? `Couldn't send that — ${data.error}` : 'No response — please try again.');
+        }
+      } catch (_err) {
+        chatHistory.pop();
+        addBubble('ai', 'Chat service is temporarily unavailable. Please try again in a moment.');
+      } finally {
+        setBusy(false);
+        msgsEl.scrollTop = msgsEl.scrollHeight;
+        inputEl.focus();
+      }
+    }
+
+    if (formEl) formEl.addEventListener('submit', handleSubmit);
+    if (inputEl) {
+      inputEl.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          formEl.requestSubmit();
+        }
+      });
+    }
+    if (newBtn) {
+      newBtn.addEventListener('click', () => {
+        if (busy) return;
+        chatHistory = [];
+        statusEl.textContent = '';
+        seedGreeting();
+        inputEl.focus();
+      });
+    }
+
+    doc.addEventListener('fxc-context-change', updateContext);
+    seedGreeting();
+    updateContext();
+
+    return {
+      update: updateContext,
+      poll: () => {}
+    };
+  }
+
+  root.FXCChat = {
+    CHAT_WORKER_URL,
+    marketPrice,
+    serviceFacts,
+    createMarkdownRenderer,
+    mountChat
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
