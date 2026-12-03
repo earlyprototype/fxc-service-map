@@ -329,7 +329,7 @@
       msgsEl.replaceChildren();
       addBubble(
         'ai',
-        'Hi — tell me what a client needs and I will point to FactoryXChange 2.0 services that fit.\n\nTry: “reduce waste on my production line”, “NIS2 compliance”, or “funding to buy a machine”.'
+        'Welcome to the FactoryXChange 2.0 Service Map.\n\nYou can search, explore the graph by domain or pillar, or share a client challenge or Digital Maturity Assessment (DMA) focus and we can navigate capability-development options together.'
       );
     }
 
@@ -343,7 +343,7 @@
       if (timer) { clearInterval(timer); timer = null; }
       if (active) {
         startedAt = Date.now();
-        if (activityTextEl) activityTextEl.textContent = 'Finding matching services…';
+        if (activityTextEl) activityTextEl.textContent = 'Navigating the service map…';
         if (elapsedEl) elapsedEl.textContent = '0s';
         timer = setInterval(() => {
           if (elapsedEl) elapsedEl.textContent = `${Math.floor((Date.now() - startedAt) / 1000)}s`;
