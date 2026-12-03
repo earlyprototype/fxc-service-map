@@ -19,6 +19,11 @@
 #chatMsgs { min-height: 0; overscroll-behavior: contain; }
 #chat .msg { flex: none; min-width: 0; }
 #chat .msg.ai { max-width: 100%; }
+#chat .msg.error {
+  align-self: stretch; max-width: 100%;
+  background: #fdf2f2; border: 1px solid #e3b3b3; border-inline-start: 4px solid #b9382c;
+  color: #6f1d16; border-bottom-left-radius: 4px;
+}
 .message-text { overflow-wrap: anywhere; }
 .user .message-text { white-space: pre-wrap; }
 .assistant-markdown { line-height: 1.5; }
@@ -61,6 +66,12 @@
   flex: none; margin-inline-start: auto; color: #284e58; white-space: nowrap;
   font-size: 12px; font-variant-numeric: tabular-nums; font-weight: 600;
 }
+#chatCancel {
+  flex: none; background: #fff; color: #123d47; border: 1px solid #96b8bf;
+  border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 11.5px;
+  font-weight: 600; cursor: pointer;
+}
+#chatCancel:hover { background: #f2f8f9; }
 @media (prefers-reduced-motion: reduce) {
   .activity-indicator { --dot-step: 550ms; }
 }

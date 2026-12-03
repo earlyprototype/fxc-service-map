@@ -180,7 +180,7 @@
     <div class="map-filters" role="group" aria-label="Map filters">
       <label class="toggle"><input type="checkbox" id="toggleSecondary" checked> Secondary Categories</label>
       <label class="toggle" title="Show the providers of services in this view"><input type="checkbox" id="toggleDelivery" checked> Delivery Partners</label>
-      <label class="toggle"><input type="checkbox" id="hideOutOfStock"> Hide Out of Stock</label>
+      <label class="toggle"><input type="checkbox" id="hideOutOfStock" checked> Hide Out of Stock</label>
     </div>
   </header>
   <div id="main">
@@ -217,7 +217,7 @@
           <p id="chatContext" aria-live="polite" aria-atomic="true"></p><p id="chatStatus" role="status"></p>
         </div>
         <div id="chatMsgs" role="log" aria-label="Conversation"></div>
-        <div id="chatActivity" hidden><span class="activity-indicator" aria-hidden="true"><span></span><span></span><span></span></span><span id="chatActivityText" role="status"></span><span id="chatElapsed" role="timer" aria-live="off"></span></div>
+        <div id="chatActivity" hidden><span class="activity-indicator" aria-hidden="true"><span></span><span></span><span></span></span><span id="chatActivityText" role="status"></span><span id="chatElapsed" role="timer" aria-live="off"></span><button type="button" id="chatCancel">Cancel</button></div>
         <form id="chatForm"><textarea id="chatInput" aria-label="Message the Service Finder" rows="1" placeholder="Describe a client challenge, domain, or DMA focus…"></textarea><button id="chatSend" type="submit">Send</button></form>
       </section>
     </aside>
@@ -245,7 +245,7 @@ let baseNode = {};
 let showSecondary = true;
 let showDeliveryPartners = true;
 let providersInView = new Set();
-let hideOutOfStock = false;
+let hideOutOfStock = true;
 let curNodeSet = null;
 let focusRoots = null;
 let pillarOn = {};
@@ -318,7 +318,10 @@ async function init() {
   });
   let calmTimer = null;
   const calm = () => network.setOptions({ physics: false });
-  network.once("stabilizationIterationsDone", calm);
+  network.once("stabilizationIterationsDone", () => {
+    calm();
+    network.fit({ nodes: nodes.getIds().filter(nodeVisible), animation: false });
+  });
   network.on("dragStart", () => { clearTimeout(calmTimer); network.setOptions({ physics: true }); });
   network.on("dragEnd", () => { clearTimeout(calmTimer); calmTimer = setTimeout(calm, 1200); });
   network.on("click", handleGraphClick);

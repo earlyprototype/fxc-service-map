@@ -2,6 +2,7 @@
   'use strict';
 
   const CHAT_WORKER_URL = 'https://fxc-service-chat.earlyprototype.workers.dev';
+  const REQUEST_TIMEOUT_MS = 90000;
 
   function marketPrice(service) {
     const value = service.price;
@@ -302,17 +303,20 @@
     const activityEl = doc.getElementById('chatActivity');
     const activityTextEl = doc.getElementById('chatActivityText');
     const elapsedEl = doc.getElementById('chatElapsed');
+    const cancelBtn = doc.getElementById('chatCancel');
     const markdown = createMarkdownRenderer(doc);
 
     let chatHistory = [];
     let busy = false;
     let timer = null;
     let startedAt = 0;
+    let activeController = null;
+    let cancelReason = null;
 
     function addBubble(role, text) {
       const item = doc.createElement('div');
-      item.className = role === 'user' ? 'msg user' : 'msg ai';
-      if (role === 'user') {
+      item.className = role === 'user' ? 'msg user' : role === 'error' ? 'msg error' : 'msg ai';
+      if (role === 'user' || role === 'error') {
         const div = doc.createElement('div');
         div.className = 'message-text';
         div.textContent = text;
@@ -338,6 +342,7 @@
       sendBtn.disabled = active;
       inputEl.disabled = active;
       if (newBtn) newBtn.disabled = active;
+      if (cancelBtn) cancelBtn.disabled = !active;
       msgsEl.setAttribute('aria-busy', String(active));
       if (activityEl) activityEl.hidden = !active;
       if (timer) { clearInterval(timer); timer = null; }
@@ -346,7 +351,12 @@
         if (activityTextEl) activityTextEl.textContent = 'Navigating the service map…';
         if (elapsedEl) elapsedEl.textContent = '0s';
         timer = setInterval(() => {
-          if (elapsedEl) elapsedEl.textContent = `${Math.floor((Date.now() - startedAt) / 1000)}s`;
+          const secs = Math.floor((Date.now() - startedAt) / 1000);
+          if (elapsedEl) elapsedEl.textContent = `${secs}s`;
+          if (activityTextEl) {
+            if (secs >= 45) activityTextEl.textContent = 'Taking longer than usual — keep waiting or cancel…';
+            else if (secs >= 15) activityTextEl.textContent = 'Still waiting on the AI service…';
+          }
         }, 1000);
       } else {
         if (activityTextEl) activityTextEl.textContent = '';
@@ -371,33 +381,83 @@
       chatHistory.push({ role: 'user', text: q });
       setBusy(true);
 
+      const controller = new AbortController();
+      activeController = controller;
+      cancelReason = null;
+      const timeoutId = setTimeout(() => {
+        cancelReason = 'timeout';
+        controller.abort();
+      }, REQUEST_TIMEOUT_MS);
+
       try {
         const ctx = getContext ? getContext() : { focus_ids: [] };
         const endpoint = CHAT_WORKER_URL || '/api/chat';
         const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             messages: chatHistory.slice(-8),
             focus: Array.isArray(ctx?.focus_ids) ? ctx.focus_ids : []
           })
         });
-        const data = await res.json();
+
+        let data = null;
+        try {
+          data = await res.json();
+        } catch (_jsonErr) {
+          data = null;
+        }
+
+        if (!res.ok) {
+          chatHistory.pop();
+          const detail = data?.error ? ` — ${data.error}` : '';
+          statusEl.textContent = `Last request failed (HTTP ${res.status}).`;
+          addBubble('error', `AI service returned an error (HTTP ${res.status})${detail}. Please try again in a moment.`);
+          return;
+        }
+
         if (data && data.reply) {
           chatHistory.push({ role: 'assistant', text: data.reply });
+          statusEl.textContent = '';
           addBubble('ai', data.reply);
         } else {
           chatHistory.pop();
-          addBubble('ai', data?.error ? `Couldn't send that — ${data.error}` : 'No response — please try again.');
+          const detail = data?.error ? ` — ${data.error}` : '';
+          statusEl.textContent = 'AI service returned an empty response.';
+          addBubble('error', `No reply received from the AI service${detail}. Please try again.`);
         }
-      } catch (_err) {
+      } catch (err) {
         chatHistory.pop();
-        addBubble('ai', 'Chat service is temporarily unavailable. Please try again in a moment.');
+        if (err && err.name === 'AbortError') {
+          if (cancelReason === 'user') {
+            statusEl.textContent = 'Request cancelled.';
+            inputEl.value = q;
+          } else {
+            const timeoutSecs = Math.round(REQUEST_TIMEOUT_MS / 1000);
+            statusEl.textContent = `Last request timed out after ${timeoutSecs}s.`;
+            addBubble('error', `Request timed out after ${timeoutSecs} seconds — the AI service did not respond in time. Please try again.`);
+          }
+        } else {
+          statusEl.textContent = 'Connection to AI service failed.';
+          addBubble('error', 'Could not reach the AI service. Check your connection or try again in a moment.');
+        }
       } finally {
+        clearTimeout(timeoutId);
+        activeController = null;
+        cancelReason = null;
         setBusy(false);
         msgsEl.scrollTop = msgsEl.scrollHeight;
         inputEl.focus();
       }
+    }
+
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', () => {
+        if (!busy || !activeController) return;
+        cancelReason = 'user';
+        activeController.abort();
+      });
     }
 
     if (formEl) formEl.addEventListener('submit', handleSubmit);
