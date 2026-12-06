@@ -261,6 +261,61 @@ class ChatServerTests(unittest.TestCase):
             self.assertIn("catalogue", self.chat(["sample"]))
             provider.assert_called_once()
 
+    def test_chat_assets_served_and_oversized_post_rejected(self):
+        (self.checkout / "chat.js").write_bytes(b"// chat js")
+        (self.checkout / "chat.css").write_bytes(b"/* chat css */")
+        self.start_http()
+        self.assertEqual(self.request("GET", "/chat.js"), (200, b"// chat js"))
+        self.assertEqual(self.request("GET", "/chat.css"), (200, b"/* chat css */"))
+        oversized = json.dumps({"messages": [{"role": "user", "text": "x" * 70000}]})
+        status, _ = self.request("POST", "/api/chat", oversized)
+        self.assertEqual(status, 413)
+
+    def test_unconfigured_chat_marks_response_limited(self):
+        self.start_http()
+        status, body = self.request(
+            "POST",
+            "/api/chat",
+            json.dumps({"messages": [{"role": "user", "text": "Find a service"}]}),
+        )
+        self.assertEqual(status, 200)
+        parsed = json.loads(body)
+        self.assertTrue(parsed.get("limited"))
+        self.assertIn("isn't configured", parsed["reply"])
+
+    def test_hide_out_of_stock_and_selected_id_respected(self):
+        entities = json.loads(self.entities.decode("utf-8"))
+        entities["services"][0]["availability"] = "InStock"
+        entities["services"].append({
+            "id": "oos-svc", "label": "Out of stock service", "partner": "lab",
+            "category": "c", "pillar": "p", "availability": "OutOfStock",
+            "desc": "OOS summary", "full": "OOS detail", "url": "https://example.invalid/oos",
+        })
+        (self.checkout / "_data" / "entities.json").write_bytes(json.dumps(entities).encode("utf-8"))
+        self.config.write_text('{"api_key":"dummy"}')
+        self.start_http()
+        provider = Mock(return_value="filtered reply")
+        with patch.dict(self.app["PROVIDERS"], {"gemini": provider}):
+            payload = {
+                "messages": [
+                    {"role": "assistant", "text": "stale"},
+                    {"role": "user", "text": "Need in-stock option"},
+                ],
+                "focus": ["oos-svc", "sample"],
+                "selected_id": "sample",
+                "hide_out_of_stock": True,
+            }
+            status, body = self.request("POST", "/api/chat", json.dumps(payload))
+            self.assertEqual(status, 200)
+            parsed = json.loads(body)
+            self.assertEqual(parsed["reply"], "filtered reply")
+            self.assertNotIn("limited", parsed)
+            prompt = provider.call_args.args[1]
+            msgs = provider.call_args.args[2]
+            self.assertEqual(msgs[0]["role"], "user")
+            self.assertIn("[SELECTED BY USER]", prompt)
+            self.assertNotIn("Out of stock service", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
