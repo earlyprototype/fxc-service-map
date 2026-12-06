@@ -775,7 +775,15 @@ function mapChatContext() {
   if (selection && selectedId !== focusAnchorId) label.push(`Inspecting: ${selection.label}`);
   if (pillarsFiltered) label.push("Pillars filtered");
   if (hideOutOfStock) label.push("Out of stock hidden");
-  return { focus_ids: services.map(service => service.id), selected_id: selection?.id || null,
+  const orderedIds = services.map(service => service.id);
+  if (selection && selection.kind === "service") {
+    const idx = orderedIds.indexOf(selection.id);
+    if (idx > 0) {
+      orderedIds.splice(idx, 1);
+      orderedIds.unshift(selection.id);
+    }
+  }
+  return { focus_ids: orderedIds, selected_id: selection?.id || null,
     catalogue_revision: catalogueRevision, hide_out_of_stock: hideOutOfStock, filtered,
     ...(searchQuery ? { search_query: searchQuery } : {}), label: label.join(" · ") };
 }

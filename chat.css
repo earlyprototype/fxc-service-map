@@ -26,6 +26,7 @@
 }
 .message-text { overflow-wrap: anywhere; }
 .user .message-text { white-space: pre-wrap; }
+.msg-scope { margin-top: 5px; font-size: 10.5px; line-height: 1.3; opacity: 0.82; }
 .assistant-markdown { line-height: 1.5; }
 .assistant-markdown :is(p, ol, ul, blockquote, pre, .markdown-table) { margin: 0 0 .65em; }
 #chat .assistant-markdown :is(h4, h5, h6) { margin: .9em 0 .3em; color: #1f333a; font-size: 1.08em; line-height: 1.35; }
