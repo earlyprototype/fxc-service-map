@@ -227,9 +227,9 @@
       "full": "Irish Centre for High-End Computing",
       "portfolio": "Data / Technology",
       "contact": "Peter Woods · peter.woods@ichec.ie",
-      "route": "National HPC & AI infrastructure. Co-delivers the AI & Data Blueprint; no solo bookable service.",
+      "route": "National HPC & AI infrastructure; AI & technology workshops, product ideation and R&D, and AI & Data Blueprint co-delivery.",
       "website": "https://www.ichec.ie",
-      "sells": false
+      "sells": true
     },
     {
       "id": "par-monaru",

@@ -3,6 +3,32 @@
 
   const CHAT_WORKER_URL = 'https://fxc-service-chat.earlyprototype.workers.dev';
   const REQUEST_TIMEOUT_MS = 90000;
+  const MAX_HISTORY_MESSAGES = 8;
+  const MAX_FOCUS_DETAIL = 12;
+
+  function resolveEndpoint(loc) {
+    if (typeof root.FXC_CHAT_ENDPOINT === 'string' && root.FXC_CHAT_ENDPOINT.trim()) {
+      return root.FXC_CHAT_ENDPOINT.trim();
+    }
+    try {
+      const host = loc && loc.hostname;
+      const isLocal = host === 'localhost' || host === '127.0.0.1';
+      if (isLocal && loc.search && new URLSearchParams(loc.search).get('chat') === 'local') {
+        return '/api/chat';
+      }
+    } catch (_err) {
+      // Ignore malformed location state and fall through to default Worker URL.
+    }
+    return CHAT_WORKER_URL || '/api/chat';
+  }
+
+  function trimChatHistory(history, maxMessages = MAX_HISTORY_MESSAGES) {
+    const sliced = Array.isArray(history) ? history.slice(-maxMessages) : [];
+    while (sliced.length > 0 && sliced[0].role !== 'user') {
+      sliced.shift();
+    }
+    return sliced;
+  }
 
   function marketPrice(service) {
     const value = service.price;
@@ -112,10 +138,9 @@
         if (char === '\\' && /[\\`*_{}\[\]()#+.!>|\-]/.test(value[i + 1] || '')) {
           plain += value[i + 1]; i += 2; continue;
         }
-        if (char === '<') {
-          const end = value.indexOf('>', i + 1);
-          if (end >= 0) { plain += value.slice(i, end + 1); i = end + 1; continue; }
-        }
+        // Note: `<` is rendered safely via createTextNode, so keep it as ordinary text
+        // instead of swallowing text up to `>` (which broke inequalities like `p < 0.05`
+        // followed by bold or code spans).
         if (char === '`') {
           const marker = '`'.repeat(run(value, i, '`'));
           let end = value.indexOf(marker, i + marker.length);
@@ -205,12 +230,13 @@
       const divider = tableCells(lines[index + 1]);
       return divider?.length === header.length && divider.every(cell => /^:?-+:?$/.test(cell)) ? header : null;
     }
-    function tableRow(section, tag, cells) {
+    function tableRow(section, tag, cells, colCount) {
       const row = node('tr');
-      for (const value of cells) {
+      const total = typeof colCount === 'number' ? colCount : cells.length;
+      for (let c = 0; c < total; c++) {
         const cell = node(tag);
         if (tag === 'th') cell.scope = 'col';
-        inline(cell, value);
+        inline(cell, cells[c] !== undefined ? cells[c] : '');
         row.append(cell);
       }
       section.append(row);
@@ -266,12 +292,12 @@
           region.tabIndex = 0;
           region.setAttribute('role', 'region');
           region.setAttribute('aria-label', 'Reply table');
-          tableRow(head, 'th', header);
+          tableRow(head, 'th', header, header.length);
           i += 2;
           while (i < lines.length && !startsBlock(lines[i])) {
             const cells = tableCells(lines[i]);
             if (!cells) break;
-            tableRow(body, 'td', cells.slice(0, header.length));
+            tableRow(body, 'td', cells, header.length);
             i++;
           }
           table.append(head, body);
@@ -313,7 +339,7 @@
     let activeController = null;
     let cancelReason = null;
 
-    function addBubble(role, text) {
+    function addBubble(role, text, scopeLabel) {
       const item = doc.createElement('div');
       item.className = role === 'user' ? 'msg user' : role === 'error' ? 'msg error' : 'msg ai';
       if (role === 'user' || role === 'error') {
@@ -323,6 +349,12 @@
         item.appendChild(div);
       } else {
         item.appendChild(markdown(text));
+      }
+      if (scopeLabel) {
+        const meta = doc.createElement('div');
+        meta.className = 'msg-scope';
+        meta.textContent = scopeLabel;
+        item.appendChild(meta);
       }
       msgsEl.appendChild(item);
       msgsEl.scrollTop = msgsEl.scrollHeight;
@@ -366,7 +398,17 @@
 
     function updateContext() {
       const ctx = getContext ? getContext() : null;
-      if (contextEl) contextEl.textContent = ctx?.label || '';
+      if (contextEl) {
+        let label = ctx?.label || '';
+        const focusCount = Array.isArray(ctx?.focus_ids) ? ctx.focus_ids.length : 0;
+        if (ctx?.filtered && focusCount > MAX_FOCUS_DETAIL) {
+          label += ` (top ${MAX_FOCUS_DETAIL} sent in full detail; filter further or click a service to prioritise)`;
+        }
+        contextEl.textContent = label;
+      }
+      if (!busy && sendBtn) {
+        sendBtn.disabled = Boolean(ctx?.unavailable || ctx?.loading);
+      }
     }
 
     async function handleSubmit(event) {
@@ -375,8 +417,16 @@
       const q = inputEl.value.trim();
       if (!q) return;
 
+      const ctx = getContext ? getContext() : { focus_ids: [] };
+      if (ctx?.unavailable || ctx?.loading) {
+        statusEl.textContent = ctx.unavailable
+          ? 'Service catalogue is unavailable. Reload the map before asking.'
+          : 'Waiting for the service catalogue to finish loading.';
+        return;
+      }
+
       statusEl.textContent = '';
-      addBubble('user', q);
+      const userBubble = addBubble('user', q, ctx?.label || '');
       inputEl.value = '';
       chatHistory.push({ role: 'user', text: q });
       setBusy(true);
@@ -390,40 +440,54 @@
       }, REQUEST_TIMEOUT_MS);
 
       try {
-        const ctx = getContext ? getContext() : { focus_ids: [] };
-        const endpoint = CHAT_WORKER_URL || '/api/chat';
+        const endpoint = resolveEndpoint(root.location);
+        const focusList = Array.isArray(ctx?.focus_ids) ? ctx.focus_ids : [];
+        const payload = {
+          messages: trimChatHistory(chatHistory, MAX_HISTORY_MESSAGES),
+          focus: ctx?.filtered || ctx?.selected_id ? focusList : []
+        };
+        if (ctx?.selected_id) payload.selected_id = ctx.selected_id;
+        if (typeof ctx?.hide_out_of_stock === 'boolean') payload.hide_out_of_stock = ctx.hide_out_of_stock;
+        if (typeof ctx?.filtered === 'boolean') payload.filtered = ctx.filtered;
+        if (ctx?.search_query) payload.search_query = ctx.search_query;
+
         const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
-          body: JSON.stringify({
-            messages: chatHistory.slice(-8),
-            focus: Array.isArray(ctx?.focus_ids) ? ctx.focus_ids : []
-          })
+          body: JSON.stringify(payload)
         });
 
         let data = null;
         try {
           data = await res.json();
         } catch (_jsonErr) {
+          if (_jsonErr && _jsonErr.name === 'AbortError') throw _jsonErr;
           data = null;
         }
 
         if (!res.ok) {
           chatHistory.pop();
-          const detail = data?.error ? ` — ${data.error}` : '';
+          const detail = data?.error ? ` (${data.error})` : '';
           statusEl.textContent = `Last request failed (HTTP ${res.status}).`;
           addBubble('error', `AI service returned an error (HTTP ${res.status})${detail}. Please try again in a moment.`);
           return;
         }
 
-        if (data && data.reply) {
+        if (data && data.limited) {
+          chatHistory.pop();
+          statusEl.textContent = 'AI service is temporarily unavailable.';
+          addBubble('error', data.reply || 'The AI service is temporarily unavailable. Please try again shortly.');
+          return;
+        }
+
+        if (data && typeof data.reply === 'string' && data.reply.trim()) {
           chatHistory.push({ role: 'assistant', text: data.reply });
           statusEl.textContent = '';
           addBubble('ai', data.reply);
         } else {
           chatHistory.pop();
-          const detail = data?.error ? ` — ${data.error}` : '';
+          const detail = data?.error ? ` (${data.error})` : '';
           statusEl.textContent = 'AI service returned an empty response.';
           addBubble('error', `No reply received from the AI service${detail}. Please try again.`);
         }
@@ -431,12 +495,13 @@
         chatHistory.pop();
         if (err && err.name === 'AbortError') {
           if (cancelReason === 'user') {
+            userBubble.remove();
             statusEl.textContent = 'Request cancelled.';
             inputEl.value = q;
           } else {
             const timeoutSecs = Math.round(REQUEST_TIMEOUT_MS / 1000);
             statusEl.textContent = `Last request timed out after ${timeoutSecs}s.`;
-            addBubble('error', `Request timed out after ${timeoutSecs} seconds — the AI service did not respond in time. Please try again.`);
+            addBubble('error', `Request timed out after ${timeoutSecs} seconds. The AI service did not respond in time; please try again.`);
           }
         } else {
           statusEl.textContent = 'Connection to AI service failed.';
@@ -447,6 +512,7 @@
         activeController = null;
         cancelReason = null;
         setBusy(false);
+        updateContext();
         msgsEl.scrollTop = msgsEl.scrollHeight;
         inputEl.focus();
       }
@@ -491,6 +557,10 @@
 
   root.FXCChat = {
     CHAT_WORKER_URL,
+    MAX_HISTORY_MESSAGES,
+    MAX_FOCUS_DETAIL,
+    resolveEndpoint,
+    trimChatHistory,
     marketPrice,
     serviceFacts,
     createMarkdownRenderer,
