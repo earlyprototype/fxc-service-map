@@ -316,6 +316,45 @@ class ChatServerTests(unittest.TestCase):
             self.assertIn("[SELECTED BY USER]", prompt)
             self.assertNotIn("Out of stock service", prompt)
 
+    def test_oversized_assistant_history_is_truncated_and_provider_output_bounded(self):
+        self.config.write_text('{"api_key":"dummy","provider":"gemini"}')
+        self.start_http()
+        captured_bodies = []
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({
+                    "candidates": [{"content": {"parts": [{"text": "A" * 7000}]}}]
+                }).encode("utf-8")
+
+        def fake_urlopen(req, timeout=45):
+            captured_bodies.append(json.loads(req.data.decode("utf-8")))
+            return FakeResponse()
+
+        self.urlopen.side_effect = fake_urlopen
+        payload = {
+            "messages": [
+                {"role": "user", "text": "Turn 1"},
+                {"role": "assistant", "text": "B" * 7500},
+                {"role": "user", "text": "Follow-up turn"},
+            ]
+        }
+        status, body = self.request("POST", "/api/chat", json.dumps(payload))
+        self.assertEqual(status, 200)
+        parsed = json.loads(body)
+        self.assertNotIn("limited", parsed)
+        self.assertLessEqual(len(parsed["reply"]), self.app["MAX_MESSAGE_CHARS"])
+        self.assertEqual(len(captured_bodies), 1)
+        sent = captured_bodies[0]
+        self.assertEqual(sent["generationConfig"]["maxOutputTokens"], self.app["MAX_OUTPUT_TOKENS"])
+        self.assertLessEqual(len(sent["contents"][1]["parts"][0]["text"]), self.app["MAX_MESSAGE_CHARS"])
+
 
 if __name__ == "__main__":
     unittest.main()

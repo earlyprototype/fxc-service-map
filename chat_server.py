@@ -28,6 +28,7 @@ PORT = 8020
 MAX_BODY_BYTES = 65536
 MAX_MESSAGE_CHARS = 6000
 MAX_HISTORY_MESSAGES = 8
+MAX_OUTPUT_TOKENS = 1024
 MAX_FOCUS_SERVICES = 12
 
 PUBLIC_ASSETS = {
@@ -126,7 +127,12 @@ def build_focus_block(focus_ids, data=None, *, selected_id=None, hide_out_of_sto
 
 
 def _trim_messages(messages):
-    """Validate and trim history to MAX_HISTORY_MESSAGES starting strictly on a user turn."""
+    """Validate and trim history to MAX_HISTORY_MESSAGES starting strictly on a user turn.
+
+    Oversized user messages are rejected; oversized historical assistant replies are
+    gracefully truncated to MAX_MESSAGE_CHARS so a verbose provider turn never blocks
+    follow-up questions.
+    """
     if not isinstance(messages, list):
         return [], "messages must be a list"
     cleaned = []
@@ -140,7 +146,9 @@ def _trim_messages(messages):
         if not isinstance(text, str) or not text.strip():
             return [], "each message needs non-empty text"
         if len(text) > MAX_MESSAGE_CHARS:
-            return [], f"each message must be {MAX_MESSAGE_CHARS} characters or fewer"
+            if role == "user":
+                return [], f"each message must be {MAX_MESSAGE_CHARS} characters or fewer"
+            text = text[:MAX_MESSAGE_CHARS]
         cleaned.append({"role": role, "text": text})
     sliced = cleaned[-MAX_HISTORY_MESSAGES:]
     while sliced and sliced[0]["role"] != "user":
@@ -157,6 +165,13 @@ def _gemini_contents(messages):
     ]
 
 
+def _bound_reply(text):
+    text = (text or "").strip()
+    if len(text) > MAX_MESSAGE_CHARS:
+        return text[: MAX_MESSAGE_CHARS - 3].rstrip() + "..."
+    return text
+
+
 def call_gemini(cfg, system_prompt, messages):
     model = cfg.get("model", "gemini-3.5-flash")
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -164,18 +179,22 @@ def call_gemini(cfg, system_prompt, messages):
     body = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": _gemini_contents(messages),
+        "generationConfig": {
+            "maxOutputTokens": MAX_OUTPUT_TOKENS,
+            "thinkingConfig": {"thinkingBudget": 0},
+        },
     }
     out = _post_json(url, body, {
         "Content-Type": "application/json",
         "x-goog-api-key": cfg["api_key"],
     })
-    return out["candidates"][0]["content"]["parts"][0]["text"]
+    return _bound_reply(out["candidates"][0]["content"]["parts"][0]["text"])
 
 
 def call_anthropic(cfg, system_prompt, messages):
     body = {
         "model": cfg.get("model", "claude-sonnet-5"),
-        "max_tokens": 900,
+        "max_tokens": MAX_OUTPUT_TOKENS,
         "system": system_prompt,
         "messages": [{"role": m.get("role", "user"), "content": m.get("text", "")}
                      for m in messages],
@@ -185,7 +204,7 @@ def call_anthropic(cfg, system_prompt, messages):
         "x-api-key": cfg["api_key"],
         "anthropic-version": "2023-06-01",
     })
-    return out["content"][0]["text"]
+    return _bound_reply(out["content"][0]["text"])
 
 
 PROVIDERS = {"gemini": call_gemini, "anthropic": call_anthropic}
@@ -305,7 +324,7 @@ def answer_question(messages, focus_ids, *, selected_id=None, hide_out_of_stock=
             )
         except OSError:
             return "The service catalogue is unavailable.", True
-        return fn(cfg, system_prompt, trimmed), False
+        return _bound_reply(fn(cfg, system_prompt, trimmed)), False
     except Exception:
         return "The AI provider could not complete the request. Check the key and model in chat_config.json.", True
 

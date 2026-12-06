@@ -20,6 +20,20 @@ test('generated context matches live 69-service catalogue and excludes price', (
   }
 });
 
+test('every partner delivering services in entities.json has sells: true', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const entities = JSON.parse(fs.readFileSync(path.join(dir, '..', '_data', 'entities.json'), 'utf8'));
+  const delivering = new Set(entities.services.map((s) => s.partner));
+  for (const partner of entities.partners) {
+    if (delivering.has(partner.id)) {
+      assert.equal(partner.sells, true, `Partner ${partner.id} delivers services but has sells: false`);
+    }
+  }
+});
+
 test('normaliseFocus prioritises selectedId first and filters OutOfStock when requested', () => {
   const inStock = CATALOGUE_ENTRIES.filter((e) => e.availability === 'InStock').map((e) => e.id);
   const outStock = CATALOGUE_ENTRIES.filter((e) => e.availability === 'OutOfStock').map((e) => e.id);
