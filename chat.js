@@ -462,6 +462,7 @@
         try {
           data = await res.json();
         } catch (_jsonErr) {
+          if (_jsonErr && _jsonErr.name === 'AbortError') throw _jsonErr;
           data = null;
         }
 

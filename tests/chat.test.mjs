@@ -241,3 +241,48 @@ test('resolveEndpoint supports local override and warns when filtered focus exce
   assert.equal(FXCChat.resolveEndpoint({ hostname: 'earlyprototype.github.io', search: '' }), FXCChat.CHAT_WORKER_URL);
   assert.match(elements.chatContext.textContent, /top 12 sent in full detail/i);
 });
+
+test('cancelling during res.json() body read rethrows AbortError and cleans up bubble', async () => {
+  let markBodyStarted;
+  const bodyStarted = new Promise((resolve) => { markBodyStarted = resolve; });
+  const { elements } = createHarness({
+    contextFn: () => ({ focus_ids: ['svc-a'], selected_id: 'svc-a', filtered: true, label: '1 service' }),
+    fetchImpl: async (_url, init) => ({
+      ok: true,
+      status: 200,
+      json: () => new Promise((_resolve, reject) => {
+        const failAbort = () => {
+          const err = new Error('Body aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        if (init.signal.aborted) { failAbort(); return; }
+        init.signal.addEventListener('abort', failAbort, { once: true });
+        markBodyStarted();
+      })
+    })
+  });
+
+  const beforeCount = elements.chatMsgs.children.length;
+  elements.chatInput.value = 'Body abort test';
+  const submitPromise = elements.chatForm.listeners.submit[0]({ preventDefault() {} });
+  await bodyStarted;
+
+  elements.chatCancel.listeners.click[0]();
+  await submitPromise;
+
+  assert.equal(elements.chatMsgs.children.length, beforeCount, 'User bubble must be removed on body-read cancel');
+  assert.equal(elements.chatInput.value, 'Body abort test', 'Draft text must be restored on body-read cancel');
+  assert.equal(elements.chatStatus.textContent, 'Request cancelled.');
+});
+
+test('every partner delivering services in entities.json has sells: true', () => {
+  const entitiesPath = path.join(__dirname, '..', '_data', 'entities.json');
+  const entities = JSON.parse(fs.readFileSync(entitiesPath, 'utf8'));
+  const deliveringPartners = new Set(entities.services.map((s) => s.partner));
+  for (const partner of entities.partners) {
+    if (deliveringPartners.has(partner.id)) {
+      assert.equal(partner.sells, true, `Partner ${partner.id} delivers services but has sells: false`);
+    }
+  }
+});
