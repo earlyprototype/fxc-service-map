@@ -1,70 +1,45 @@
 /**
- * fxc-service-chat — Cloudflare Worker
+ * fxc-service-chat - Cloudflare Worker
  *
  * Server-side proxy for the "Service Finder" chat panel on the FactoryXChange
- * 2.0 service map (the static map is hosted on GitHub Pages; this Worker holds
- * the chat brain).
+ * 2.0 service map (static map hosted on GitHub Pages; this Worker holds the
+ * GEMINI_API_KEY secret server-side).
  *
- * Holds the GEMINI_API_KEY secret server-side (added via the Cloudflare
- * dashboard or `wrangler secret put` — never committed to this repo) and calls
- * the Gemini API on the static frontend's behalf, grounded in the full FXC
- * service catalogue so it signposts real services and never hallucinates.
- *
- * No message content is logged anywhere in this file. See README.md.
+ * No message content is logged anywhere in this file.
  */
 
-import { BASE_CATALOGUE, SERVICE_DETAIL } from './fxc-context.generated.mjs';
-
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
+import {
+  CATALOGUE_ENTRIES,
+  SERVICE_DETAIL,
+} from './fxc-context.generated.mjs';
 
 const GEMINI_MODEL = 'gemini-3.5-flash';
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
-// CORS — the static map is served from GitHub Pages. Set this to the deployed
-// GitHub Pages origin (e.g. "https://your-org.github.io") BEFORE deploying,
-// then redeploy. The scheme+host only, no path.
 const ALLOWED_ORIGIN = 'https://earlyprototype.github.io';
 const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 
-// These caps MUST stay consistent, or a long reply riding back as history trips
-// MESSAGE validation on the NEXT turn: a reply of up to MAX_OUTPUT_TOKENS
-// (~4 chars/token ≈ 4000 chars) must fit under MAX_MESSAGE_CHARS, and
-// MAX_HISTORY_MESSAGES of those must fit under MAX_BODY_BYTES.
 const MAX_BODY_BYTES = 65536;
 const MAX_MESSAGE_CHARS = 6000;
 const MAX_HISTORY_MESSAGES = 8;
 const MAX_OUTPUT_TOKENS = 1024;
-// The frontend sends every in-view service id as "focus". Injecting the full
-// detail for all 73 would bloat the prompt, so cap how many full-detail blocks
-// we inline per request. The base catalogue still covers every service.
 const MAX_FOCUS_SERVICES = 12;
 
 const QUOTA_REPLY =
-  "I've hit my daily limit for now — the map itself still works, so feel free to keep exploring the services. Please try the chat again tomorrow.";
+  "I've hit my daily limit for now. The map itself still works, so you can keep exploring the services and try chat again tomorrow.";
 const UPSTREAM_ERROR_REPLY =
-  "I'm having trouble answering right now — the map itself still works, so feel free to keep exploring the services. Please try again shortly.";
+  "I'm having trouble answering right now. The map itself still works, so you can keep exploring the services and try again shortly.";
 
-// Grounding rules below are the FXC Service Finder brief (see chat_server.py's
-// SYSTEM_PROMPT). The catalogue itself is baked in from
-// ../_data/entities.json by build-context.mjs — do not add services,
-// partners, or prices that aren't in that data.
-const SYSTEM_PROMPT =
+const SYSTEM_RULES =
   'You are the FactoryXChange 2.0 Service Finder. You help a Digital Strategist match a ' +
   "manufacturing SME's need to the right FXC partner service.\n" +
   'Rules:\n' +
   '- Recommend ONLY services from the catalogue below. Never invent services, partners, or prices.\n' +
   '- Name the exact service and its delivering partner, and include the FXC page link.\n' +
   '- Prefer 1-3 strong matches over a long list. Say briefly why each fits.\n' +
+  '- Note availability when relevant; never recommend an OutOfStock service when out-of-stock items are hidden.\n' +
   '- If nothing fits well, say so plainly and point to the closest category or partner.\n' +
-  '- Be concise and practical. You are signposting, not selling.\n\n' +
-  'CATALOGUE (73 live services):\n' +
-  BASE_CATALOGUE;
-
-// ---------------------------------------------------------------------------
-// CORS
-// ---------------------------------------------------------------------------
+  '- Be concise and practical. You are signposting, not selling.\n\n';
 
 function resolveAllowedOrigin(origin) {
   if (!origin) return null;
@@ -97,11 +72,7 @@ function jsonResponse(body, status, origin) {
   });
 }
 
-// ---------------------------------------------------------------------------
-// Input validation
-// ---------------------------------------------------------------------------
-
-function validateMessages(messages) {
+export function validateMessages(messages) {
   if (!Array.isArray(messages) || messages.length === 0) {
     return 'messages must be a non-empty array';
   }
@@ -122,45 +93,84 @@ function validateMessages(messages) {
   return null;
 }
 
-// Keep only the string ids we recognise, capped. Unknown/bogus ids are simply
-// dropped — see buildSystemInstruction for why that's safe.
-function normaliseFocus(focus) {
-  if (!Array.isArray(focus)) return [];
-  const ids = [];
-  for (const id of focus) {
-    if (typeof id === 'string' && SERVICE_DETAIL[id]) ids.push(id);
-    if (ids.length >= MAX_FOCUS_SERVICES) break;
+export function trimHistory(messages, maxMessages = MAX_HISTORY_MESSAGES) {
+  const sliced = messages.slice(-maxMessages);
+  while (sliced.length > 0 && sliced[0].role !== 'user') {
+    sliced.shift();
   }
-  return ids;
+  return sliced;
 }
 
-// ---------------------------------------------------------------------------
-// Gemini call
-// ---------------------------------------------------------------------------
+export function normaliseFocus(focus, { selectedId = null, hideOutOfStock = false } = {}) {
+  const raw = [];
+  if (typeof selectedId === 'string' && selectedId) {
+    raw.push(selectedId);
+  }
+  if (Array.isArray(focus)) {
+    for (const id of focus) raw.push(id);
+  }
 
-// Base Service Finder prompt, optionally enriched with the full detail of the
-// service(s) the visitor currently has in focus on the map. `focus` is an
-// array of service ids from the frontend. We only ever interpolate our OWN
-// generated SERVICE_DETAIL data (never the raw focus strings), so a bogus focus
-// id can't inject anything — it just misses the lookup. Price is never
-// included: SERVICE_DETAIL doesn't carry it.
-function buildSystemInstruction(focus) {
-  const ids = normaliseFocus(focus);
-  if (!ids.length) return SYSTEM_PROMPT;
+  const eligible = [];
+  const seen = new Set();
+  for (const id of raw) {
+    if (typeof id !== 'string' || seen.has(id)) continue;
+    const detail = SERVICE_DETAIL[id];
+    if (!detail) continue;
+    if (hideOutOfStock && detail.availability === 'OutOfStock') continue;
+    seen.add(id);
+    eligible.push(id);
+  }
+
+  const ids = eligible.slice(0, MAX_FOCUS_SERVICES);
+  return {
+    ids,
+    totalEligible: eligible.length,
+    truncated: eligible.length > ids.length,
+  };
+}
+
+export function buildSystemInstruction(focus, { selectedId = null, hideOutOfStock = false } = {}) {
+  const entries = hideOutOfStock
+    ? CATALOGUE_ENTRIES.filter((e) => e.availability !== 'OutOfStock')
+    : CATALOGUE_ENTRIES;
+
+  const filterNote = hideOutOfStock
+    ? ' (out-of-stock services excluded per user filter)'
+    : '';
+  const catalogueText = entries.map((e) => e.line).join('\n');
+  const basePrompt =
+    `${SYSTEM_RULES}` +
+    `CATALOGUE (${entries.length} live services${filterNote}):\n` +
+    catalogueText;
+
+  const { ids, totalEligible, truncated } = normaliseFocus(focus, {
+    selectedId,
+    hideOutOfStock,
+  });
+  if (!ids.length) {
+    return { text: basePrompt, focusedCount: 0, focusTruncated: false };
+  }
 
   const blocks = ids.map((id) => {
     const d = SERVICE_DETAIL[id];
+    const tag = id === selectedId ? ' [SELECTED BY USER]' : '';
+    const avail = d.availability ? ` | availability: ${d.availability}` : '';
     return (
-      `- ${d.label} | partner: ${d.partner} | ` +
+      `- ${d.label}${tag} | partner: ${d.partner}${avail} | ` +
       `duration: ${d.duration} | service lead: ${d.service_lead}\n` +
       `  ${d.full}`
     );
   });
 
-  return `${SYSTEM_PROMPT}
+  const truncNote = truncated
+    ? `\n(Showing full detail for ${ids.length} of ${totalEligible} services in view; all remaining visible services are listed in the catalogue above.)`
+    : '';
 
-FOCUSED SERVICES — full detail:
-${blocks.join('\n')}`;
+  return {
+    text: `${basePrompt}\n\nFOCUSED SERVICES (full detail):${truncNote}\n${blocks.join('\n')}`,
+    focusedCount: ids.length,
+    focusTruncated: truncated,
+  };
 }
 
 function toGeminiContents(messages) {
@@ -170,15 +180,16 @@ function toGeminiContents(messages) {
   }));
 }
 
-async function callGemini(apiKey, messages, focus) {
+async function callGemini(apiKey, messages, focusOpts) {
+  const instruction = buildSystemInstruction(focusOpts.focus, {
+    selectedId: focusOpts.selectedId,
+    hideOutOfStock: focusOpts.hideOutOfStock,
+  });
   const payload = {
-    systemInstruction: { parts: [{ text: buildSystemInstruction(focus) }] },
+    systemInstruction: { parts: [{ text: instruction.text }] },
     contents: toGeminiContents(messages),
     generationConfig: {
       maxOutputTokens: MAX_OUTPUT_TOKENS,
-      // gemini flash "thinks" by default and its thinking tokens eat into
-      // maxOutputTokens, truncating replies mid-sentence. This is a short-
-      // answer signposting chat — spend the whole budget on the reply.
       thinkingConfig: { thinkingBudget: 0 },
     },
   };
@@ -210,12 +221,13 @@ async function callGemini(apiKey, messages, focus) {
   if (!text) {
     return { ok: false, quota: false };
   }
-  return { ok: true, text };
+  return {
+    ok: true,
+    text,
+    focusedCount: instruction.focusedCount,
+    focusTruncated: instruction.focusTruncated,
+  };
 }
-
-// ---------------------------------------------------------------------------
-// Request handling
-// ---------------------------------------------------------------------------
 
 export default {
   async fetch(request, env) {
@@ -251,19 +263,20 @@ export default {
       return jsonResponse({ error: validationError }, 400, origin);
     }
 
-    const history = body.messages.slice(-MAX_HISTORY_MESSAGES);
-    const focus = normaliseFocus(body.focus);
+    const history = trimHistory(body.messages, MAX_HISTORY_MESSAGES);
+    const focusOpts = {
+      focus: body.focus,
+      selectedId: typeof body.selected_id === 'string' ? body.selected_id : null,
+      hideOutOfStock: Boolean(body.hide_out_of_stock),
+    };
 
-    // Accept either name so the deployed secret works whether it was set as
-    // GEMINI_API_KEY or GEMINI_API_SECRET.
     const apiKey = env.GEMINI_API_KEY || env.GEMINI_API_SECRET;
     if (!apiKey) {
-      // Secret not configured yet — graceful, not a crash.
       return jsonResponse({ reply: UPSTREAM_ERROR_REPLY, limited: true }, 200, origin);
     }
 
     try {
-      const result = await callGemini(apiKey, history, focus);
+      const result = await callGemini(apiKey, history, focusOpts);
       if (!result.ok) {
         return jsonResponse(
           { reply: result.quota ? QUOTA_REPLY : UPSTREAM_ERROR_REPLY, limited: true },
@@ -271,7 +284,15 @@ export default {
           origin
         );
       }
-      return jsonResponse({ reply: result.text }, 200, origin);
+      return jsonResponse(
+        {
+          reply: result.text,
+          focused_count: result.focusedCount,
+          focus_truncated: result.focusTruncated,
+        },
+        200,
+        origin
+      );
     } catch {
       return jsonResponse({ reply: UPSTREAM_ERROR_REPLY, limited: true }, 200, origin);
     }
